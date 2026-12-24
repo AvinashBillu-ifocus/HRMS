@@ -22,13 +22,62 @@ export function loadHRMSState(): HRMSState {
       saveHRMSState(seed);
       return seed;
     }
+    const OLD_PLACEHOLDER_NAMES = new Set([
+      'Infosys Technologies Ltd',
+      'Tech Mahindra Solutions',
+      'Wipro Digital Services',
+    ]);
+    const hasClients = Array.isArray(parsed.clients) && parsed.clients.length > 0;
+    const isOnlyOldPlaceholder =
+      hasClients &&
+      parsed.clients!.length <= 3 &&
+      parsed.clients!.every((c) => OLD_PLACEHOLDER_NAMES.has(c.clientName));
+
+    const seedState = createSeedState();
+    const seedClientsById = new Map(seedState.clients.map((c) => [c.clientId, c]));
+    const resolvedClients =
+      !hasClients || isOnlyOldPlaceholder
+        ? seedState.clients
+        : parsed.clients!.map((c) => ({
+            ...c,
+            monthlyBilling: c.monthlyBilling ?? seedClientsById.get(c.clientId)?.monthlyBilling,
+          }));
+
+    const hasPurchaseOrders =
+      Array.isArray(parsed.purchaseOrders) && parsed.purchaseOrders.length > 0;
+    const seedPOs = createSeedState().purchaseOrders;
+    const seedPOByNumber = new Map(seedPOs.map((s) => [s.poNumber, s]));
+    const resolvedPurchaseOrders = hasPurchaseOrders
+      ? parsed.purchaseOrders!.map((po, idx) => {
+          const seedMatch = seedPOByNumber.get(po.poNumber);
+          return {
+            ...po,
+            poId: po.poId || seedMatch?.poId || generatePOId(idx + 1),
+            project: po.project ?? seedMatch?.project ?? `${po.clientName} Staffing`,
+            amount: po.amount ?? seedMatch?.amount ?? 0,
+          };
+        })
+      : seedPOs;
+
     return {
       offeredCandidates: parsed.offeredCandidates,
       joiningCandidates: parsed.joiningCandidates,
       masterEmployees: parsed.masterEmployees,
+      clients: resolvedClients,
+      purchaseOrders: resolvedPurchaseOrders,
+      poReminderHistory: Array.isArray(parsed.poReminderHistory) ? parsed.poReminderHistory : [],
       changeRequests: Array.isArray(parsed.changeRequests) ? parsed.changeRequests : [],
       emailLogs: Array.isArray(parsed.emailLogs) ? parsed.emailLogs : [],
-      counters: parsed.counters,
+      counters: {
+        ...parsed.counters,
+        clientSeq:
+          !hasClients || isOnlyOldPlaceholder
+            ? resolvedClients.length + 1
+            : (parsed.counters.clientSeq ?? resolvedClients.length + 1),
+        poSeq: hasPurchaseOrders
+          ? (parsed.counters.poSeq ?? resolvedPurchaseOrders.length + 1)
+          : resolvedPurchaseOrders.length + 1,
+      },
     };
   } catch {
     const seed = createSeedState();
@@ -63,4 +112,19 @@ export function generateOfferNumber(seq: number): string {
 
 export function generateEmployeeId(seq: number): string {
   return `IFS-EMP-${seq}`;
+}
+
+export function generateClientId(seq: number): string {
+  const year = new Date().getFullYear();
+  return `IFS-CLT-${year}-${String(seq).padStart(3, '0')}`;
+}
+
+export function generatePONumber(seq: number): string {
+  const year = new Date().getFullYear();
+  return `PO-${year}-${String(seq).padStart(3, '0')}`;
+}
+
+export function generatePOId(seq: number): string {
+  const year = new Date().getFullYear();
+  return `IFS-PO-${year}-${String(seq).padStart(3, '0')}`;
 }

@@ -52,6 +52,12 @@ export function isValidPinCode(pin: string): boolean {
   return /^\d{6}$/.test(pin.trim());
 }
 
+export function isValidGstNo(gst: string): boolean {
+  return /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/.test(
+    gst.trim().toUpperCase(),
+  );
+}
+
 /**
  * Returns true if the employee's birthday is exactly tomorrow (1 day before birthday).
  */
@@ -89,4 +95,17 @@ export function isJoiningDateReached(doj?: string): boolean {
     now.getDate(),
   ).padStart(2, '0')}`;
   return doj <= today;
+}
+
+/**
+ * Returns whole calendar days remaining from today until target YYYY-MM-DD date.
+ */
+export function getRemainingDays(targetDate?: string): number {
+  if (!targetDate?.trim()) return NaN;
+  const now = new Date();
+  const todayMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const parts = targetDate.split('-').map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return NaN;
+  const targetMidnight = new Date(parts[0], parts[1] - 1, parts[2]).getTime();
+  return Math.round((targetMidnight - todayMidnight) / (1000 * 60 * 60 * 24));
 }
