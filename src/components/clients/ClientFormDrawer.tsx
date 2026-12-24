@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Drawer } from '../ui/Drawer';
+import { X } from 'lucide-react';
 import type { Client, ClientFormData, ClientStatus } from '../../types/hrms';
 import { isValidEmail, isValidGstNo } from '../../utils/formatters';
 
@@ -121,37 +121,49 @@ export const ClientFormDrawer: React.FC<ClientFormDrawerProps> = ({
 
   const labelClass = 'block text-[11px] font-medium text-neutral-700 mb-1';
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
   return (
-    <Drawer
-      open={open}
-      onClose={onClose}
-      title={editingClient ? 'Edit Client' : 'Add Client'}
-      subtitle={
-        editingClient
-          ? `${editingClient.clientId} — Update client details and agreement information.`
-          : 'Fill in client details to register a new client record.'
-      }
-      widthClass="max-w-xl"
-      footer={
-        <>
+    <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">
+      <div className="fixed inset-0 bg-black/45" onClick={onClose} aria-hidden="true" />
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={editingClient ? 'Edit Client' : 'Add Client'}
+        className="relative z-10 flex max-h-[90vh] w-full max-w-2xl flex-col rounded-md border border-neutral-200 bg-white shadow-2xl"
+      >
+        <div className="flex items-start justify-between gap-4 border-b border-neutral-200 px-5 py-3.5">
+          <div className="min-w-0">
+            <h2 className="text-sm font-semibold text-neutral-950 truncate">
+              {editingClient ? 'Edit Client' : 'Add Client'}
+            </h2>
+            <p className="text-xs text-neutral-500 mt-0.5 truncate">
+              {editingClient
+                ? `${editingClient.clientId} — Update client details and agreement information.`
+                : 'Fill in client details to register a new client record.'}
+            </p>
+          </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded border border-neutral-300 bg-white px-3.5 py-1.5 text-xs font-medium text-neutral-800 hover:bg-neutral-100"
+            aria-label="Close modal"
+            className="rounded p-1 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900"
           >
-            Cancel
+            <X className="w-4 h-4" />
           </button>
-          <button
-            type="submit"
-            form="client-form"
-            className="rounded bg-blue-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
-          >
-            Save
-          </button>
-        </>
-      }
-    >
-      <form id="client-form" onSubmit={handleSubmit} noValidate className="space-y-4">
+        </div>
+
+        <div className="flex-1 overflow-y-auto px-5 py-4">
+          <form id="client-form" onSubmit={handleSubmit} noValidate className="space-y-4">
         {submitError && (
           <div
             role="alert"
@@ -308,6 +320,25 @@ export const ClientFormDrawer: React.FC<ClientFormDrawerProps> = ({
           </div>
         </div>
       </form>
-    </Drawer>
+        </div>
+
+        <div className="flex items-center justify-end gap-2 border-t border-neutral-200 bg-neutral-50 px-5 py-3 rounded-b-md">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded border border-neutral-300 bg-white px-3.5 py-1.5 text-xs font-medium text-neutral-800 hover:bg-neutral-100"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            form="client-form"
+            className="rounded bg-blue-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
+          >
+            Save
+          </button>
+        </div>
+      </div>
+    </div>
   );
 };

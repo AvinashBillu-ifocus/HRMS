@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Plus, Trash2 } from 'lucide-react';
-import { Drawer } from '../ui/Drawer';
+import { ArrowLeft, Plus, Trash2 } from 'lucide-react';
 import { useHRMS } from '../../context/HRMSContext';
 import type {
   POAllocationFormInput,
@@ -209,37 +208,35 @@ export const POFormDrawer: React.FC<POFormDrawerProps> = ({
 
   const labelClass = 'block text-[11px] font-medium text-neutral-700 mb-1';
 
+  if (!open) return null;
+
   return (
-    <Drawer
-      open={open}
-      onClose={onClose}
-      title={editingPO ? `Edit ${editingPO.poNumber}` : 'Add Purchase Order (PO)'}
-      subtitle={
-        editingPO
-          ? `${editingPO.poType} PO — ${editingPO.clientName}`
-          : 'Create a Single PO or Group PO and allocate employees.'
-      }
-      widthClass="max-w-2xl"
-      footer={
-        <>
+    <div className="mx-auto max-w-[1400px] space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
           <button
             type="button"
             onClick={onClose}
-            className="rounded border border-neutral-300 bg-white px-3.5 py-1.5 text-xs font-medium text-neutral-800 hover:bg-neutral-100"
+            className="inline-flex items-center gap-1.5 rounded border border-neutral-300 bg-white px-2.5 py-1.5 text-xs font-medium text-neutral-800 hover:bg-neutral-50"
           >
-            Cancel
+            <ArrowLeft className="w-3.5 h-3.5" />
+            Back
           </button>
-          <button
-            type="submit"
-            form="po-form"
-            className="rounded bg-blue-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
-          >
-            Save PO
-          </button>
-        </>
-      }
-    >
-      <form id="po-form" onSubmit={handleSubmit} noValidate className="space-y-4">
+          <div>
+            <h1 className="text-lg font-semibold text-neutral-950 tracking-tight">
+              {editingPO ? `Edit ${editingPO.poNumber}` : 'Add Purchase Order (PO)'}
+            </h1>
+            <p className="text-xs text-neutral-500">
+              {editingPO
+                ? `${editingPO.poType} PO — ${editingPO.clientName}`
+                : 'Create a Single PO or Group PO and allocate employees.'}
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <div className="rounded-md border border-neutral-200 bg-white">
+        <form id="po-form" onSubmit={handleSubmit} noValidate className="p-5 space-y-5">
         {submitError && (
           <div
             role="alert"
@@ -613,6 +610,24 @@ export const POFormDrawer: React.FC<POFormDrawerProps> = ({
           </div>
         </div>
       </form>
-    </Drawer>
+
+      <div className="flex items-center justify-end gap-2 border-t border-neutral-200 bg-neutral-50 px-5 py-3 rounded-b-md">
+        <button
+          type="button"
+          onClick={onClose}
+          className="rounded border border-neutral-300 bg-white px-3.5 py-1.5 text-xs font-medium text-neutral-800 hover:bg-neutral-100"
+        >
+          Cancel
+        </button>
+        <button
+          type="submit"
+          form="po-form"
+          className="rounded bg-blue-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
+        >
+          Save PO
+        </button>
+      </div>
+    </div>
+    </div>
   );
 };

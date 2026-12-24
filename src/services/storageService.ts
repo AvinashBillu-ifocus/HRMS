@@ -45,19 +45,40 @@ export function loadHRMSState(): HRMSState {
 
     const hasPurchaseOrders =
       Array.isArray(parsed.purchaseOrders) && parsed.purchaseOrders.length > 0;
-    const seedPOs = createSeedState().purchaseOrders;
+    const seedPOs = seedState.purchaseOrders;
     const seedPOByNumber = new Map(seedPOs.map((s) => [s.poNumber, s]));
-    const resolvedPurchaseOrders = hasPurchaseOrders
+    let resolvedPurchaseOrders = hasPurchaseOrders
       ? parsed.purchaseOrders!.map((po, idx) => {
           const seedMatch = seedPOByNumber.get(po.poNumber);
+          const resolvedProject = po.project ?? seedMatch?.project ?? `${po.clientName} Staffing`;
           return {
             ...po,
             poId: po.poId || seedMatch?.poId || generatePOId(idx + 1),
-            project: po.project ?? seedMatch?.project ?? `${po.clientName} Staffing`,
+            project: resolvedProject,
             amount: po.amount ?? seedMatch?.amount ?? 0,
+            allocations: po.allocations.map((alloc) => {
+              let nextRemarks = alloc.remarks;
+              if (
+                alloc.id === 'poa-1' &&
+                nextRemarks === 'GDC/SARD/2026-2027/4100019642 — 7-day renewal window'
+              ) {
+                nextRemarks = 'SARD Engineering — 7-day renewal window';
+              } else if (!nextRemarks || !nextRemarks.trim()) {
+                nextRemarks = `${resolvedProject} Allocation`;
+              }
+              return { ...alloc, remarks: nextRemarks };
+            }),
           };
         })
       : seedPOs;
+
+    if (hasPurchaseOrders) {
+      const existingClientIdsWithPO = new Set(resolvedPurchaseOrders.map((p) => p.clientId));
+      const missingSeedPOs = seedPOs.filter((sp) => !existingClientIdsWithPO.has(sp.clientId));
+      if (missingSeedPOs.length > 0) {
+        resolvedPurchaseOrders = [...resolvedPurchaseOrders, ...missingSeedPOs];
+      }
+    }
 
     return {
       offeredCandidates: parsed.offeredCandidates,
