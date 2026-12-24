@@ -96,6 +96,7 @@ interface HRMSContextValue {
   addClient: (form: ClientFormData) => { success: boolean; client?: Client; error?: string };
   updateClient: (id: string, form: ClientFormData) => { success: boolean; error?: string };
   toggleClientStatus: (id: string) => void;
+  uploadClientDocument: (clientId: string, fileRef: StoredFileRef) => void;
   nextPOIdPreview: string;
   nextPONumberPreview: string;
   addPurchaseOrder: (form: POFormData) => { success: boolean; po?: PurchaseOrder; error?: string };
@@ -1640,6 +1641,14 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         email: form.email.trim(),
         gstNo: normalizedGst,
         status: form.status,
+        documents: [],
+        history: [
+          createHistoryEntry(
+            'Client created',
+            `${form.clientName.trim()} (${clientId}) registered.`,
+            nowIso,
+          ),
+        ],
         createdAt: nowIso,
         updatedAt: nowIso,
       };
@@ -1703,6 +1712,10 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 email: form.email.trim(),
                 gstNo: normalizedGst,
                 status: form.status,
+                history: [
+                  ...(c.history || []),
+                  createHistoryEntry('Client updated', 'Client details updated.', nowIso),
+                ],
                 updatedAt: nowIso,
               }
             : c,
@@ -1725,7 +1738,21 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setState((prev) => ({
         ...prev,
         clients: prev.clients.map((c) =>
-          c.id === id ? { ...c, status: nextStatus, updatedAt: nowIso } : c,
+          c.id === id
+            ? {
+                ...c,
+                status: nextStatus,
+                history: [
+                  ...(c.history || []),
+                  createHistoryEntry(
+                    `Client ${nextStatus === 'Active' ? 'activated' : 'deactivated'}`,
+                    `Status changed to ${nextStatus}.`,
+                    nowIso,
+                  ),
+                ],
+                updatedAt: nowIso,
+              }
+            : c,
         ),
       }));
 
@@ -1733,6 +1760,50 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         'success',
         `Client ${nextStatus === 'Active' ? 'Activated' : 'Deactivated'}`,
         `${target.clientName} (${target.clientId}) is now ${nextStatus}.`,
+      );
+    },
+    [state.clients, pushToast],
+  );
+
+  const uploadClientDocument = useCallback(
+    (clientId: string, fileRef: StoredFileRef) => {
+      const target = state.clients.find((c) => c.id === clientId);
+      if (!target) return;
+      const nowIso = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        clients: prev.clients.map((c) =>
+          c.id === clientId
+            ? {
+                ...c,
+                documents: [
+                  {
+                    id: `cdoc-${Date.now()}`,
+                    name: fileRef.fileName,
+                    fileId: fileRef.fileId,
+                    mimeType: fileRef.mimeType,
+                    size: fileRef.size,
+                    uploadedAt: nowIso,
+                  },
+                  ...(c.documents || []),
+                ],
+                history: [
+                  ...(c.history || []),
+                  createHistoryEntry(
+                    'Document uploaded',
+                    `Uploaded "${fileRef.fileName}".`,
+                    nowIso,
+                  ),
+                ],
+                updatedAt: nowIso,
+              }
+            : c,
+        ),
+      }));
+      pushToast(
+        'success',
+        'Document Uploaded',
+        `${fileRef.fileName} attached to ${target.clientName}.`,
       );
     },
     [state.clients, pushToast],
@@ -1773,7 +1844,9 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
           poEndDate: alloc.poEndDate || form.poEndDate,
           billRate: alloc.billRate.trim(),
           reportingManager: alloc.reportingManager.trim() || emp?.reportingManager || '',
-          remarks: alloc.remarks.trim(),
+          remarks:
+            alloc.remarks.trim() ||
+            `${form.project.trim() || 'PO'} Allocation`,
         };
       }),
     [state.masterEmployees],
@@ -2149,6 +2222,7 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         addClient,
         updateClient,
         toggleClientStatus,
+        uploadClientDocument,
         nextPOIdPreview,
         nextPONumberPreview,
         addPurchaseOrder,

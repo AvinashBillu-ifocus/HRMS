@@ -1,5 +1,7 @@
 import React, { useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
+  Building2,
   CheckCircle2,
   Download,
   Eye,
@@ -7,7 +9,11 @@ import {
   Pencil,
   Plus,
   PowerOff,
+  RotateCcw,
   Search,
+  UserCheck,
+  Users,
+  UserX,
   X,
 } from 'lucide-react';
 import { useHRMS } from '../context/HRMSContext';
@@ -18,7 +24,6 @@ import { ColumnSelector, type ColumnOption } from '../components/ui/ColumnSelect
 import { Pagination } from '../components/ui/Pagination';
 import { ActionMenu, type ActionMenuItem } from '../components/ui/ActionMenu';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
-import { Drawer } from '../components/ui/Drawer';
 import { ClientFormDrawer } from '../components/clients/ClientFormDrawer';
 import { EmployeeProfileDrawer } from '../components/employees/EmployeeProfileDrawer';
 
@@ -52,11 +57,15 @@ function formatAgreementPeriod(startDate?: string, endDate?: string): string {
   return `${start} – ${end}`;
 }
 
+type CardFilter = 'all' | 'with_employees' | 'billable' | 'non_billable';
+
 export const ClientsPage: React.FC = () => {
+  const navigate = useNavigate();
   const { state, nextClientIdPreview, addClient, updateClient, toggleClientStatus } = useHRMS();
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'All' | ClientStatus>('All');
+  const [cardFilter, setCardFilter] = useState<CardFilter>('all');
   const [visibleColumns, setVisibleColumns] = useState<string[]>(COLUMNS.map((c) => c.key));
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
@@ -122,6 +131,39 @@ export const ClientsPage: React.FC = () => {
     return map;
   }, [state.clients, state.purchaseOrders]);
 
+  // Summary card metrics calculated dynamically from actual HRMS data (deduplicated by employee ID)
+  const dashboardStats = useMemo(() => {
+    const activeClientsCount = state.clients.filter((c) => c.status === 'Active').length;
+    const inactiveClientsCount = state.clients.length - activeClientsCount;
+
+    const uniqueAllocatedEmpIds = new Set<string>();
+    const uniqueBillableEmpIds = new Set<string>();
+
+    for (const po of state.purchaseOrders) {
+      for (const alloc of po.allocations) {
+        const empKey = alloc.employeeId || alloc.employeeRecordId;
+        if (!empKey) continue;
+        uniqueAllocatedEmpIds.add(empKey);
+        if (parseNumericRate(alloc.billRate) > 0) {
+          uniqueBillableEmpIds.add(empKey);
+        }
+      }
+    }
+
+    const totalEmployees = uniqueAllocatedEmpIds.size;
+    const billableEmployees = uniqueBillableEmpIds.size;
+    const nonBillableEmployees = Math.max(0, totalEmployees - billableEmployees);
+
+    return {
+      totalClients: state.clients.length,
+      activeClientsCount,
+      inactiveClientsCount,
+      totalEmployees,
+      billableEmployees,
+      nonBillableEmployees,
+    };
+  }, [state.clients, state.purchaseOrders]);
+
   const filteredClients = useMemo(() => {
     const q = search.trim().toLowerCase();
     return state.clients.filter((client) => {
@@ -130,9 +172,24 @@ export const ClientsPage: React.FC = () => {
         client.clientId.toLowerCase().includes(q) ||
         client.clientName.toLowerCase().includes(q);
       const matchesStatus = statusFilter === 'All' || client.status === statusFilter;
-      return matchesSearch && matchesStatus;
+
+      const metrics = clientMetricsMap.get(client.clientId);
+      const headcount = metrics?.headcount ?? 0;
+      const billableCount = metrics?.billableCount ?? 0;
+      const nonBillableCount = Math.max(0, headcount - billableCount);
+
+      let matchesCard = true;
+      if (cardFilter === 'with_employees') {
+        matchesCard = headcount > 0;
+      } else if (cardFilter === 'billable') {
+        matchesCard = billableCount > 0;
+      } else if (cardFilter === 'non_billable') {
+        matchesCard = nonBillableCount > 0;
+      }
+
+      return matchesSearch && matchesStatus && matchesCard;
     });
-  }, [state.clients, search, statusFilter]);
+  }, [state.clients, search, statusFilter, cardFilter, clientMetricsMap]);
 
   const totalPages = Math.max(1, Math.ceil(filteredClients.length / pageSize));
   const safePage = Math.min(page, totalPages);
@@ -233,6 +290,149 @@ export const ClientsPage: React.FC = () => {
           Add Client
         </button>
       </div>
+
+      {/* Dashboard Summary Cards */}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <button
+          type="button"
+          onClick={() => {
+            setCardFilter('all');
+            setPage(1);
+          }}
+          className={`flex items-center justify-between rounded-md border bg-white px-4 py-3 text-left transition-all ${
+            cardFilter === 'all'
+              ? 'border-blue-600 ring-1 ring-blue-600/20'
+              : 'border-neutral-200 hover:border-neutral-300'
+          }`}
+        >
+          <div>
+            <div className="text-[11px] font-medium uppercase tracking-wide text-neutral-500">
+              Total Clients
+            </div>
+            <div className="mt-1 text-xl font-bold text-neutral-950">
+              {dashboardStats.totalClients}
+            </div>
+            <div className="mt-0.5 text-[11px] text-neutral-500">
+              {dashboardStats.activeClientsCount} Active · {dashboardStats.inactiveClientsCount}{' '}
+              Inactive
+            </div>
+          </div>
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-blue-50 text-blue-600">
+            <Building2 className="w-4 h-4" />
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setCardFilter((prev) => (prev === 'with_employees' ? 'all' : 'with_employees'));
+            setPage(1);
+          }}
+          className={`flex items-center justify-between rounded-md border bg-white px-4 py-3 text-left transition-all ${
+            cardFilter === 'with_employees'
+              ? 'border-blue-600 ring-1 ring-blue-600/20'
+              : 'border-neutral-200 hover:border-neutral-300'
+          }`}
+        >
+          <div>
+            <div className="text-[11px] font-medium uppercase tracking-wide text-neutral-500">
+              Total Employees
+            </div>
+            <div className="mt-1 text-xl font-bold text-neutral-950">
+              {dashboardStats.totalEmployees}
+            </div>
+            <div className="mt-0.5 text-[11px] text-neutral-500">
+              Unique employees on client POs
+            </div>
+          </div>
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-indigo-50 text-indigo-600">
+            <Users className="w-4 h-4" />
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setCardFilter((prev) => (prev === 'billable' ? 'all' : 'billable'));
+            setPage(1);
+          }}
+          className={`flex items-center justify-between rounded-md border bg-white px-4 py-3 text-left transition-all ${
+            cardFilter === 'billable'
+              ? 'border-blue-600 ring-1 ring-blue-600/20'
+              : 'border-neutral-200 hover:border-neutral-300'
+          }`}
+        >
+          <div>
+            <div className="text-[11px] font-medium uppercase tracking-wide text-neutral-500">
+              Billable Employees
+            </div>
+            <div className="mt-1 text-xl font-bold text-green-700">
+              {dashboardStats.billableEmployees}
+            </div>
+            <div className="mt-0.5 text-[11px] text-neutral-500">
+              Allocated with active bill rate
+            </div>
+          </div>
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-green-50 text-green-600">
+            <UserCheck className="w-4 h-4" />
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setCardFilter((prev) => (prev === 'non_billable' ? 'all' : 'non_billable'));
+            setPage(1);
+          }}
+          className={`flex items-center justify-between rounded-md border bg-white px-4 py-3 text-left transition-all ${
+            cardFilter === 'non_billable'
+              ? 'border-blue-600 ring-1 ring-blue-600/20'
+              : 'border-neutral-200 hover:border-neutral-300'
+          }`}
+        >
+          <div>
+            <div className="text-[11px] font-medium uppercase tracking-wide text-neutral-500">
+              Non-Billable Employees
+            </div>
+            <div className="mt-1 text-xl font-bold text-neutral-800">
+              {dashboardStats.nonBillableEmployees}
+            </div>
+            <div className="mt-0.5 text-[11px] text-neutral-500">
+              Allocated without bill rate
+            </div>
+          </div>
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-neutral-100 text-neutral-600">
+            <UserX className="w-4 h-4" />
+          </div>
+        </button>
+      </div>
+
+      {cardFilter !== 'all' && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs text-blue-800">
+          <span>
+            Filtered by:{' '}
+            <strong className="font-semibold">
+              {cardFilter === 'with_employees'
+                ? 'Clients with Allocated Employees'
+                : cardFilter === 'billable'
+                  ? 'Clients with Billable Employees'
+                  : 'Clients with Non-Billable Employees'}
+            </strong>{' '}
+            ({filteredClients.length} client{filteredClients.length === 1 ? '' : 's'})
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setCardFilter('all');
+              setPage(1);
+            }}
+            className="inline-flex items-center gap-1 rounded border border-blue-300 bg-white px-2.5 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-100"
+          >
+            <RotateCcw className="w-3 h-3" />
+            View All Clients
+          </button>
+        </div>
+      )}
 
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-md border border-neutral-200 bg-white px-3 py-2.5">
@@ -340,7 +540,11 @@ export const ClientsPage: React.FC = () => {
                 </tr>
               ) : (
                 paginatedRows.map((client) => (
-                  <tr key={client.id} className="group hover:bg-neutral-50">
+                  <tr
+                    key={client.id}
+                    onClick={() => navigate(`/clients/${client.id}`)}
+                    className="group cursor-pointer hover:bg-neutral-50"
+                  >
                     {showCol('clientId') && (
                       <td className="sticky left-0 z-10 w-[150px] min-w-[150px] bg-white group-hover:bg-neutral-50 px-3 py-2.5 font-medium text-neutral-900 whitespace-nowrap">
                         {client.clientId}
@@ -348,11 +552,20 @@ export const ClientsPage: React.FC = () => {
                     )}
                     {showCol('clientName') && (
                       <td
-                        className={`sticky z-10 min-w-[160px] bg-white group-hover:bg-neutral-50 px-3 py-2.5 font-medium text-neutral-950 whitespace-nowrap border-r border-neutral-200 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)] ${
+                        className={`sticky z-10 min-w-[160px] bg-white group-hover:bg-neutral-50 px-3 py-2.5 font-medium text-blue-700 hover:text-blue-900 whitespace-nowrap border-r border-neutral-200 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)] ${
                           showCol('clientId') ? 'left-[150px]' : 'left-0'
                         }`}
                       >
-                        {client.clientName}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            navigate(`/clients/${client.id}`);
+                          }}
+                          className="text-left font-medium text-blue-700 hover:underline"
+                        >
+                          {client.clientName}
+                        </button>
                       </td>
                     )}
                     {showCol('location') && (
@@ -381,7 +594,10 @@ export const ClientsPage: React.FC = () => {
                       </td>
                     )}
                     {showCol('headcount') && (
-                      <td className="px-3 py-2.5 whitespace-nowrap">
+                      <td
+                        className="px-3 py-2.5 whitespace-nowrap"
+                        onClick={(e) => e.stopPropagation()}
+                      >
                         <button
                           type="button"
                           onClick={() => setHeadcountClientId(client.id)}
@@ -396,7 +612,10 @@ export const ClientsPage: React.FC = () => {
                       </td>
                     )}
                     {showCol('billable') && (
-                      <td className="px-3 py-2.5 whitespace-nowrap">
+                      <td
+                        className="px-3 py-2.5 whitespace-nowrap"
+                        onClick={(e) => e.stopPropagation()}
+                      >
                         <button
                           type="button"
                           onClick={() => setHeadcountClientId(client.id)}
@@ -411,7 +630,10 @@ export const ClientsPage: React.FC = () => {
                       </td>
                     )}
                     {showCol('billingPerMonth') && (
-                      <td className="px-3 py-2.5 whitespace-nowrap">
+                      <td
+                        className="px-3 py-2.5 whitespace-nowrap"
+                        onClick={(e) => e.stopPropagation()}
+                      >
                         <div className="inline-flex items-center gap-2">
                           <span className="font-medium text-neutral-900 min-w-[78px]">
                             {revealedBillingIds[client.id]
@@ -456,7 +678,10 @@ export const ClientsPage: React.FC = () => {
                       </td>
                     )}
                     {showCol('actions') && (
-                      <td className="sticky right-0 z-10 w-16 bg-white group-hover:bg-neutral-50 px-3 py-2.5 text-right whitespace-nowrap border-l border-neutral-200 shadow-[-2px_0_4px_-2px_rgba(0,0,0,0.06)]">
+                      <td
+                        className="sticky right-0 z-10 w-16 bg-white group-hover:bg-neutral-50 px-3 py-2.5 text-right whitespace-nowrap border-l border-neutral-200 shadow-[-2px_0_4px_-2px_rgba(0,0,0,0.06)]"
+                        onClick={(e) => e.stopPropagation()}
+                      >
                         <ActionMenu items={buildRowActions(client)} />
                       </td>
                     )}
@@ -496,16 +721,111 @@ export const ClientsPage: React.FC = () => {
         }}
       />
 
-      {/* View Client Details Drawer */}
-      <Drawer
-        open={Boolean(viewingClient)}
-        onClose={() => setViewingClientId(null)}
-        title={viewingClient ? viewingClient.clientName : 'Client Details'}
-        subtitle={viewingClient ? `${viewingClient.clientId} · ${viewingClient.location}` : undefined}
-        widthClass="max-w-lg"
-        footer={
-          viewingClient ? (
-            <>
+      {/* View Client Details Centered Modal */}
+      {viewingClient && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">
+          <div
+            className="fixed inset-0 bg-black/45"
+            onClick={() => setViewingClientId(null)}
+            aria-hidden="true"
+          />
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={viewingClient.clientName}
+            className="relative z-10 flex max-h-[88vh] w-full max-w-2xl flex-col rounded-md border border-neutral-200 bg-white shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-4 border-b border-neutral-200 px-5 py-3.5">
+              <div className="min-w-0">
+                <h2 className="text-sm font-semibold text-neutral-950 truncate">
+                  {viewingClient.clientName}
+                </h2>
+                <p className="text-xs text-neutral-500 mt-0.5 truncate">
+                  {viewingClient.clientId} · {viewingClient.location}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setViewingClientId(null)}
+                aria-label="Close modal"
+                className="rounded p-1 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4 text-xs">
+              <div className="flex items-center justify-between rounded border border-neutral-200 bg-neutral-50 px-3.5 py-2.5">
+                <div>
+                  <div className="text-[11px] text-neutral-500">Client ID</div>
+                  <div className="font-semibold text-neutral-950">{viewingClient.clientId}</div>
+                </div>
+                <span
+                  className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
+                    viewingClient.status === 'Active'
+                      ? 'bg-green-50 text-green-700 border border-green-200'
+                      : 'bg-neutral-100 text-neutral-600 border border-neutral-200'
+                  }`}
+                >
+                  {viewingClient.status}
+                </span>
+              </div>
+
+              <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="rounded border border-neutral-200 p-3">
+                  <dt className="text-[11px] text-neutral-500">Client Name</dt>
+                  <dd className="mt-0.5 font-medium text-neutral-950">{viewingClient.clientName}</dd>
+                </div>
+                <div className="rounded border border-neutral-200 p-3">
+                  <dt className="text-[11px] text-neutral-500">Location</dt>
+                  <dd className="mt-0.5 font-medium text-neutral-950">{viewingClient.location}</dd>
+                </div>
+                <div className="rounded border border-neutral-200 p-3">
+                  <dt className="text-[11px] text-neutral-500">Agreement Start Date</dt>
+                  <dd className="mt-0.5 font-medium text-neutral-950">
+                    {formatDate(viewingClient.agreementStartDate)}
+                  </dd>
+                </div>
+                <div className="rounded border border-neutral-200 p-3">
+                  <dt className="text-[11px] text-neutral-500">Agreement End Date</dt>
+                  <dd className="mt-0.5 font-medium text-neutral-950">
+                    {formatDate(viewingClient.agreementEndDate)}
+                  </dd>
+                </div>
+                <div className="rounded border border-neutral-200 p-3">
+                  <dt className="text-[11px] text-neutral-500">Contact Person</dt>
+                  <dd className="mt-0.5 font-medium text-neutral-950">
+                    {viewingClient.contactPerson}
+                  </dd>
+                </div>
+                <div className="rounded border border-neutral-200 p-3">
+                  <dt className="text-[11px] text-neutral-500">Email</dt>
+                  <dd className="mt-0.5 font-medium text-neutral-950 break-all">
+                    {viewingClient.email}
+                  </dd>
+                </div>
+                <div className="rounded border border-neutral-200 p-3 sm:col-span-2">
+                  <dt className="text-[11px] text-neutral-500">GST No.</dt>
+                  <dd className="mt-0.5 font-mono font-medium text-neutral-950">
+                    {viewingClient.gstNo || '—'}
+                  </dd>
+                </div>
+              </dl>
+
+              <div className="border-t border-neutral-200 pt-3 text-[11px] text-neutral-500 flex items-center justify-between">
+                <span>Created: {formatDateTime(viewingClient.createdAt)}</span>
+                <span>Updated: {formatDateTime(viewingClient.updatedAt)}</span>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-neutral-200 bg-neutral-50 px-5 py-3 rounded-b-md">
+              <button
+                type="button"
+                onClick={() => setViewingClientId(null)}
+                className="rounded border border-neutral-300 bg-white px-3.5 py-1.5 text-xs font-medium text-neutral-800 hover:bg-neutral-100"
+              >
+                Close
+              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -533,76 +853,10 @@ export const ClientsPage: React.FC = () => {
               >
                 Edit Client
               </button>
-            </>
-          ) : undefined
-        }
-      >
-        {viewingClient && (
-          <div className="space-y-4 text-xs">
-            <div className="flex items-center justify-between rounded border border-neutral-200 bg-neutral-50 px-3.5 py-2.5">
-              <div>
-                <div className="text-[11px] text-neutral-500">Client ID</div>
-                <div className="font-semibold text-neutral-950">{viewingClient.clientId}</div>
-              </div>
-              <span
-                className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
-                  viewingClient.status === 'Active'
-                    ? 'bg-green-50 text-green-700 border border-green-200'
-                    : 'bg-neutral-100 text-neutral-600 border border-neutral-200'
-                }`}
-              >
-                {viewingClient.status}
-              </span>
-            </div>
-
-            <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="rounded border border-neutral-200 p-3">
-                <dt className="text-[11px] text-neutral-500">Client Name</dt>
-                <dd className="mt-0.5 font-medium text-neutral-950">{viewingClient.clientName}</dd>
-              </div>
-              <div className="rounded border border-neutral-200 p-3">
-                <dt className="text-[11px] text-neutral-500">Location</dt>
-                <dd className="mt-0.5 font-medium text-neutral-950">{viewingClient.location}</dd>
-              </div>
-              <div className="rounded border border-neutral-200 p-3">
-                <dt className="text-[11px] text-neutral-500">Agreement Start Date</dt>
-                <dd className="mt-0.5 font-medium text-neutral-950">
-                  {formatDate(viewingClient.agreementStartDate)}
-                </dd>
-              </div>
-              <div className="rounded border border-neutral-200 p-3">
-                <dt className="text-[11px] text-neutral-500">Agreement End Date</dt>
-                <dd className="mt-0.5 font-medium text-neutral-950">
-                  {formatDate(viewingClient.agreementEndDate)}
-                </dd>
-              </div>
-              <div className="rounded border border-neutral-200 p-3">
-                <dt className="text-[11px] text-neutral-500">Contact Person</dt>
-                <dd className="mt-0.5 font-medium text-neutral-950">
-                  {viewingClient.contactPerson}
-                </dd>
-              </div>
-              <div className="rounded border border-neutral-200 p-3">
-                <dt className="text-[11px] text-neutral-500">Email</dt>
-                <dd className="mt-0.5 font-medium text-neutral-950 break-all">
-                  {viewingClient.email}
-                </dd>
-              </div>
-              <div className="rounded border border-neutral-200 p-3 sm:col-span-2">
-                <dt className="text-[11px] text-neutral-500">GST No.</dt>
-                <dd className="mt-0.5 font-mono font-medium text-neutral-950">
-                  {viewingClient.gstNo || '—'}
-                </dd>
-              </div>
-            </dl>
-
-            <div className="border-t border-neutral-200 pt-3 text-[11px] text-neutral-500 flex items-center justify-between">
-              <span>Created: {formatDateTime(viewingClient.createdAt)}</span>
-              <span>Updated: {formatDateTime(viewingClient.updatedAt)}</span>
             </div>
           </div>
-        )}
-      </Drawer>
+        </div>
+      )}
 
       {/* Client Headcount & PO Details Centered Modal */}
       {headcountClient && (
