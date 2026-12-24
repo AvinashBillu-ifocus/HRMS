@@ -119,8 +119,11 @@ export interface Client {
   agreementEndDate: string;
   contactPerson: string;
   email: string;
+  contactNumber?: string;
   gstNo: string;
   monthlyBilling?: number;
+  documents?: PODocument[];
+  history?: ActivityHistoryEntry[];
   status: ClientStatus;
   createdAt: string;
   updatedAt: string;

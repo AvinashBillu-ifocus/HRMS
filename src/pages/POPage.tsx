@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Bell,
+  Clock,
   Download,
   Eye,
   FileText,
@@ -13,6 +15,7 @@ import {
   Upload,
   User,
   UserPlus,
+  X,
 } from 'lucide-react';
 import { useHRMS } from '../context/HRMSContext';
 import type {
@@ -28,8 +31,6 @@ import { exportToCsv } from '../utils/csvExport';
 import { saveFileToStore, getFileFromStore } from '../services/fileStore';
 import { ActionMenu, type ActionMenuItem } from '../components/ui/ActionMenu';
 import { Pagination } from '../components/ui/Pagination';
-import { Drawer } from '../components/ui/Drawer';
-import { HistoryDrawer } from '../components/ui/HistoryDrawer';
 import { EmployeeProfileDrawer } from '../components/employees/EmployeeProfileDrawer';
 import { POFormDrawer } from '../components/po/POFormDrawer';
 import {
@@ -47,6 +48,7 @@ function getThresholdForRemainingDays(days: number): POReminderThreshold | null 
 }
 
 export const POPage: React.FC = () => {
+  const navigate = useNavigate();
   const {
     state,
     nextPOIdPreview,
@@ -138,11 +140,24 @@ export const POPage: React.FC = () => {
     return items.sort((a, b) => a.remainingDays - b.remainingDays);
   }, [state.purchaseOrders, state.poReminderHistory]);
 
-  // Automatically record triggered reminders & open popup if any are due
+  // Reminders that have never been auto-shown yet for their current threshold
+  const unshownReminders = useMemo(() => {
+    return dueReminders.filter(
+      (r) =>
+        !state.poReminderHistory.some(
+          (h) =>
+            h.poId === r.po.id &&
+            h.allocationId === r.allocation.id &&
+            h.thresholdDays === r.thresholdDays,
+        ),
+    );
+  }, [dueReminders, state.poReminderHistory]);
+
+  // Automatically record triggered reminders & open popup only once per threshold
   useEffect(() => {
-    if (dueReminders.length === 0) return;
+    if (unshownReminders.length === 0) return;
     recordPOReminderTriggered(
-      dueReminders.map((r) => ({
+      unshownReminders.map((r) => ({
         poId: r.po.id,
         poNumber: r.po.poNumber,
         allocationId: r.allocation.id,
@@ -152,7 +167,7 @@ export const POPage: React.FC = () => {
       })),
     );
     setReminderModalOpen(true);
-  }, [dueReminders, recordPOReminderTriggered]);
+  }, [unshownReminders, recordPOReminderTriggered]);
 
   const singlePOs = useMemo(
     () => state.purchaseOrders.filter((p) => p.poType === 'Single'),
@@ -346,7 +361,19 @@ export const POPage: React.FC = () => {
       activeTab === 'Single' ? 'single_po_allocations.csv' : 'group_po_allocations.csv',
       [
         { key: 'poNumber', label: 'PO Number', getValue: (r) => r.po.poNumber },
-        { key: 'clientName', label: 'Client Name', getValue: (r) => r.po.clientName },
+        {
+          key: 'clientName',
+          label: 'Client Name',
+          getValue: (r) => {
+            const client = state.clients.find((c) => c.clientId === r.po.clientId);
+            return client ? client.clientName : r.po.clientName;
+          },
+        },
+        {
+          key: 'projectName',
+          label: 'Project Name',
+          getValue: (r) => r.po.project?.trim() || 'Not Assigned',
+        },
         { key: 'employeeName', label: 'Employee Name', getValue: (r) => r.alloc.employeeName },
         { key: 'employeeId', label: 'Employee ID', getValue: (r) => r.alloc.employeeId },
         { key: 'poStartDate', label: 'PO Start Date', getValue: (r) => r.alloc.poStartDate },
@@ -365,18 +392,17 @@ export const POPage: React.FC = () => {
   };
 
   const renderExpiryPill = (po: PurchaseOrder, endDate: string, alloc?: POAllocation) => {
+    if (po.status === 'Renewal In Progress') {
+      return null;
+    }
+
     const days = getRemainingDays(endDate);
     let label: string | null = null;
     let badgeClass = '';
     let reminderTitle = '';
     let reminderDetail = '';
 
-    if (po.status === 'Renewal In Progress') {
-      label = 'Renewal In Progress';
-      badgeClass = 'border-blue-200 bg-blue-50 text-blue-700';
-      reminderTitle = 'PO Renewal In Progress';
-      reminderDetail = `${po.poNumber} (${po.clientName}) — End Date: ${formatDate(endDate)}. Renewal has been marked in progress.`;
-    } else if (!Number.isNaN(days) && days < 0) {
+    if (!Number.isNaN(days) && days < 0) {
       label = 'Expired';
       badgeClass = 'border-red-200 bg-red-50 text-red-700';
       reminderTitle = 'PO Expired';
@@ -537,17 +563,32 @@ export const POPage: React.FC = () => {
     },
   ];
 
-  const renderEmployeeTableHeaders = (includeActions = true) => (
+  const renderEmployeeTableHeaders = (includeActions = true, includePOCols = true) => (
     <thead>
       <tr className="border-b border-neutral-200 bg-neutral-50 text-[11px] font-semibold uppercase tracking-wide text-neutral-600">
-        <th className="w-[125px] px-3 py-2.5">Employee ID</th>
-        <th className="w-[175px] px-3 py-2.5">Employee Name</th>
-        <th className="w-[115px] px-3 py-2.5">PO Start Date</th>
-        <th className="w-[170px] px-3 py-2.5">PO End Date</th>
-        <th className="w-[140px] px-3 py-2.5">Bill Rate</th>
-        <th className="w-[145px] px-3 py-2.5">Reporting Manager</th>
-        <th className="min-w-[200px] px-3 py-2.5">Remarks</th>
-        {includeActions && <th className="w-16 px-3 py-2.5 text-right">Actions</th>}
+        {includePOCols && (
+          <>
+            <th className="sticky left-0 z-20 w-[150px] min-w-[150px] bg-neutral-50 px-3 py-2.5 whitespace-nowrap">
+              PO Number
+            </th>
+            <th className="sticky left-[150px] z-20 w-[150px] min-w-[150px] bg-neutral-50 px-3 py-2.5 whitespace-nowrap border-r border-neutral-200 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)]">
+              Client Name
+            </th>
+            <th className="w-[180px] px-3 py-2.5 whitespace-nowrap">Project Name</th>
+          </>
+        )}
+        <th className="w-[125px] px-3 py-2.5 whitespace-nowrap">Employee ID</th>
+        <th className="w-[175px] px-3 py-2.5 whitespace-nowrap">Employee Name</th>
+        <th className="w-[115px] px-3 py-2.5 whitespace-nowrap">PO Start Date</th>
+        <th className="w-[170px] px-3 py-2.5 whitespace-nowrap">PO End Date</th>
+        <th className="w-[140px] px-3 py-2.5 whitespace-nowrap">Bill Rate</th>
+        <th className="w-[145px] px-3 py-2.5 whitespace-nowrap">Reporting Manager</th>
+        <th className="min-w-[200px] px-3 py-2.5 whitespace-nowrap">Remarks</th>
+        {includeActions && (
+          <th className="sticky right-0 z-20 w-16 bg-neutral-50 px-3 py-2.5 text-right border-l border-neutral-200 shadow-[-2px_0_4px_-2px_rgba(0,0,0,0.06)]">
+            Actions
+          </th>
+        )}
       </tr>
     </thead>
   );
@@ -557,58 +598,114 @@ export const POPage: React.FC = () => {
     alloc: POAllocation,
     showPoMeta: boolean,
     includeActions = true,
-  ) => (
-    <tr key={alloc.id} className="hover:bg-neutral-50/80 align-middle">
-      <td className="px-3 py-2.5 font-medium text-neutral-900 whitespace-nowrap">
-        {alloc.employeeId}
-      </td>
-      <td className="px-3 py-2.5 whitespace-nowrap">
-        <button
-          type="button"
-          onClick={() => openEmployee360(alloc)}
-          className="font-medium text-blue-700 hover:text-blue-900 hover:underline text-left"
-        >
-          {alloc.employeeName}
-        </button>
-        {showPoMeta && (
-          <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-neutral-500">
-            <button
-              type="button"
-              onClick={() => setViewingPOId(po.id)}
-              className="hover:text-neutral-900 hover:underline"
-            >
-              {po.poNumber}
-            </button>
-            <span>·</span>
-            <span>{po.clientName}</span>
-          </div>
+    includePOCols = true,
+  ) => {
+    const linkedClient = state.clients.find((c) => c.clientId === po.clientId);
+    const resolvedClientName = linkedClient ? linkedClient.clientName : po.clientName;
+    const resolvedProjectName = po.project?.trim() || 'Not Assigned';
+
+    return (
+      <tr key={alloc.id} className="group hover:bg-neutral-50 align-middle">
+        {includePOCols && (
+          <>
+            <td className="sticky left-0 z-10 w-[150px] min-w-[150px] bg-white group-hover:bg-neutral-50 px-3 py-2.5 font-medium whitespace-nowrap">
+              <button
+                type="button"
+                onClick={() => setViewingPOId(po.id)}
+                className="text-neutral-900 hover:text-blue-700 hover:underline text-left"
+              >
+                {po.poNumber}
+              </button>
+            </td>
+            <td className="sticky left-[150px] z-10 w-[150px] min-w-[150px] bg-white group-hover:bg-neutral-50 px-3 py-2.5 whitespace-nowrap border-r border-neutral-200 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)]">
+              <button
+                type="button"
+                onClick={() => {
+                  navigate(`/clients/${linkedClient ? linkedClient.id : po.clientId}`);
+                }}
+                className="font-medium text-blue-700 hover:text-blue-900 hover:underline text-left"
+              >
+                {resolvedClientName}
+              </button>
+            </td>
+            <td className="px-3 py-2.5 text-neutral-700 whitespace-nowrap">
+              {resolvedProjectName}
+            </td>
+          </>
         )}
-      </td>
-      <td className="px-3 py-2.5 text-neutral-700 whitespace-nowrap">
-        {formatDate(alloc.poStartDate)}
-      </td>
-      <td className="px-3 py-2.5 text-neutral-700 whitespace-nowrap">
-        {formatDate(alloc.poEndDate)}
-        {renderExpiryPill(po, alloc.poEndDate, alloc)}
-      </td>
-      <td className="px-3 py-2.5 font-medium text-neutral-900 whitespace-nowrap">
-        {alloc.billRate}
-      </td>
-      <td className="px-3 py-2.5 text-neutral-800 whitespace-nowrap">
-        {alloc.reportingManager || '—'}
-      </td>
-      <td className="px-3 py-2.5 text-neutral-600 align-middle">
-        <div className="max-w-[260px] truncate" title={alloc.remarks}>
-          {alloc.remarks || '—'}
-        </div>
-      </td>
-      {includeActions && (
-        <td className="px-3 py-2.5 text-right whitespace-nowrap">
-          <ActionMenu items={buildAllocationActions(po, alloc)} />
+        <td className="px-3 py-2.5 font-medium text-neutral-900 whitespace-nowrap">
+          {alloc.employeeId}
         </td>
-      )}
-    </tr>
-  );
+        <td className="px-3 py-2.5 whitespace-nowrap">
+          <button
+            type="button"
+            onClick={() => openEmployee360(alloc)}
+            className="font-medium text-blue-700 hover:text-blue-900 hover:underline text-left"
+          >
+            {alloc.employeeName}
+          </button>
+          {showPoMeta && (
+            <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-neutral-500">
+              <button
+                type="button"
+                onClick={() => setViewingPOId(po.id)}
+                className="hover:text-neutral-900 hover:underline"
+              >
+                {po.poNumber}
+              </button>
+              <span>·</span>
+              <span>{resolvedClientName}</span>
+            </div>
+          )}
+        </td>
+        <td className="px-3 py-2.5 text-neutral-700 whitespace-nowrap">
+          {formatDate(alloc.poStartDate)}
+        </td>
+        <td className="px-3 py-2.5 text-neutral-700 whitespace-nowrap">
+          {formatDate(alloc.poEndDate)}
+          {renderExpiryPill(po, alloc.poEndDate, alloc)}
+        </td>
+        <td className="px-3 py-2.5 font-medium text-neutral-900 whitespace-nowrap">
+          {alloc.billRate}
+        </td>
+        <td className="px-3 py-2.5 text-neutral-800 whitespace-nowrap">
+          {alloc.reportingManager || '—'}
+        </td>
+        <td className="px-3 py-2.5 text-neutral-600 align-middle">
+          <div className="max-w-[280px] whitespace-normal break-words leading-snug">
+            {alloc.remarks || '—'}
+          </div>
+        </td>
+        {includeActions && (
+          <td className="sticky right-0 z-10 w-16 bg-white group-hover:bg-neutral-50 px-3 py-2.5 text-right whitespace-nowrap border-l border-neutral-200 shadow-[-2px_0_4px_-2px_rgba(0,0,0,0.06)]">
+            <ActionMenu items={buildAllocationActions(po, alloc)} />
+          </td>
+        )}
+      </tr>
+    );
+  };
+
+  if (formOpen) {
+    return (
+      <POFormDrawer
+        open={formOpen}
+        onClose={() => {
+          setFormOpen(false);
+          setEditingPO(null);
+        }}
+        poIdPreview={nextPOIdPreview}
+        poNumberPreview={nextPONumberPreview}
+        defaultPoType={activeTab === 'Group' ? 'Group' : 'Single'}
+        editingPO={editingPO}
+        onSave={(form) => {
+          if (editingPO) {
+            return updatePurchaseOrder(editingPO.id, form);
+          }
+          return addPurchaseOrder(form);
+        }}
+      />
+    );
+  }
 
   return (
     <div className="mx-auto max-w-[1400px] space-y-4">
@@ -803,15 +900,21 @@ export const POPage: React.FC = () => {
             <table className="w-full border-collapse text-left">
               <thead>
                 <tr className="border-b border-neutral-200 bg-neutral-50 text-[11px] font-semibold uppercase tracking-wide text-neutral-600">
-                  <th className="px-3 py-2.5">PO ID</th>
-                  <th className="px-3 py-2.5">Client</th>
-                  <th className="px-3 py-2.5">PO Number</th>
-                  <th className="px-3 py-2.5">Type</th>
-                  <th className="px-3 py-2.5">Project</th>
-                  <th className="px-3 py-2.5">Start/End Date</th>
-                  <th className="px-3 py-2.5">Amount</th>
-                  <th className="px-3 py-2.5">Status</th>
-                  <th className="px-3 py-2.5 text-right w-16">Actions</th>
+                  <th className="sticky left-0 z-20 w-[145px] min-w-[145px] bg-neutral-50 px-3 py-2.5 whitespace-nowrap">
+                    PO ID
+                  </th>
+                  <th className="sticky left-[145px] z-20 min-w-[140px] bg-neutral-50 px-3 py-2.5 whitespace-nowrap border-r border-neutral-200 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)]">
+                    Client
+                  </th>
+                  <th className="px-3 py-2.5 whitespace-nowrap">PO Number</th>
+                  <th className="px-3 py-2.5 whitespace-nowrap">Type</th>
+                  <th className="px-3 py-2.5 whitespace-nowrap">Project</th>
+                  <th className="px-3 py-2.5 whitespace-nowrap">Start/End Date</th>
+                  <th className="px-3 py-2.5 whitespace-nowrap">Amount</th>
+                  <th className="px-3 py-2.5 whitespace-nowrap">Status</th>
+                  <th className="sticky right-0 z-20 w-16 bg-neutral-50 px-3 py-2.5 text-right border-l border-neutral-200 shadow-[-2px_0_4px_-2px_rgba(0,0,0,0.06)]">
+                    Actions
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-neutral-200 text-xs">
@@ -823,8 +926,8 @@ export const POPage: React.FC = () => {
                   </tr>
                 ) : (
                   paginatedAllPOs.map((po) => (
-                    <tr key={po.id} className="hover:bg-neutral-50/80 align-middle">
-                      <td className="px-3 py-2.5 font-medium whitespace-nowrap">
+                    <tr key={po.id} className="group hover:bg-neutral-50 align-middle">
+                      <td className="sticky left-0 z-10 w-[145px] min-w-[145px] bg-white group-hover:bg-neutral-50 px-3 py-2.5 font-medium whitespace-nowrap">
                         <button
                           type="button"
                           onClick={() => setViewingPOId(po.id)}
@@ -833,8 +936,21 @@ export const POPage: React.FC = () => {
                           {po.poId || po.poNumber}
                         </button>
                       </td>
-                      <td className="px-3 py-2.5 font-medium text-neutral-950 whitespace-nowrap">
-                        {po.clientName}
+                      <td className="sticky left-[145px] z-10 min-w-[140px] bg-white group-hover:bg-neutral-50 px-3 py-2.5 font-medium whitespace-nowrap border-r border-neutral-200 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)]">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const matched = state.clients.find(
+                              (c) =>
+                                c.clientId === po.clientId ||
+                                c.clientName.toLowerCase() === po.clientName.toLowerCase(),
+                            );
+                            navigate(`/clients/${matched ? matched.id : po.clientId}`);
+                          }}
+                          className="text-blue-700 hover:text-blue-900 hover:underline text-left"
+                        >
+                          {po.clientName}
+                        </button>
                       </td>
                       <td className="px-3 py-2.5 text-neutral-800 whitespace-nowrap">
                         {po.poNumber}
@@ -873,7 +989,7 @@ export const POPage: React.FC = () => {
                           {po.status}
                         </span>
                       </td>
-                      <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                      <td className="sticky right-0 z-10 w-16 bg-white group-hover:bg-neutral-50 px-3 py-2.5 text-right whitespace-nowrap border-l border-neutral-200 shadow-[-2px_0_4px_-2px_rgba(0,0,0,0.06)]">
                         <ActionMenu items={buildPOSummaryActions(po)} />
                       </td>
                     </tr>
@@ -897,17 +1013,17 @@ export const POPage: React.FC = () => {
         <div className="overflow-hidden rounded-md border border-neutral-200 bg-white">
           <div className="overflow-x-auto">
             <table className="w-full border-collapse text-left">
-              {renderEmployeeTableHeaders()}
+              {renderEmployeeTableHeaders(true, true)}
               <tbody className="divide-y divide-neutral-200 text-xs">
                 {paginatedSingleRows.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="px-3 py-10 text-center text-neutral-500">
+                    <td colSpan={11} className="px-3 py-10 text-center text-neutral-500">
                       No Single PO employee allocations found matching your criteria.
                     </td>
                   </tr>
                 ) : (
                   paginatedSingleRows.map(({ po, alloc }) =>
-                    renderAllocationRow(po, alloc, true),
+                    renderAllocationRow(po, alloc, false, true, true),
                   )
                 )}
               </tbody>
@@ -983,9 +1099,9 @@ export const POPage: React.FC = () => {
 
                 <div className="overflow-x-auto">
                   <table className="w-full border-collapse text-left">
-                    {renderEmployeeTableHeaders()}
+                    {renderEmployeeTableHeaders(true, true)}
                     <tbody className="divide-y divide-neutral-200 text-xs">
-                      {allocations.map((alloc) => renderAllocationRow(po, alloc, false))}
+                      {allocations.map((alloc) => renderAllocationRow(po, alloc, false, true, true))}
                     </tbody>
                   </table>
                 </div>
@@ -1008,35 +1124,110 @@ export const POPage: React.FC = () => {
         </div>
       )}
 
-      {/* Add / Edit PO Drawer */}
-      <POFormDrawer
-        open={formOpen}
-        onClose={() => {
-          setFormOpen(false);
-          setEditingPO(null);
-        }}
-        poIdPreview={nextPOIdPreview}
-        poNumberPreview={nextPONumberPreview}
-        defaultPoType={activeTab === 'Group' ? 'Group' : 'Single'}
-        editingPO={editingPO}
-        onSave={(form) => {
-          if (editingPO) {
-            return updatePurchaseOrder(editingPO.id, form);
-          }
-          return addPurchaseOrder(form);
-        }}
-      />
+      {/* View PO Details Centered Modal */}
+      {viewingPO && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">
+          <div
+            className="fixed inset-0 bg-black/45"
+            onClick={() => setViewingPOId(null)}
+            aria-hidden="true"
+          />
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`${viewingPO.poNumber} (${viewingPO.poType} PO)`}
+            className="relative z-10 flex max-h-[88vh] w-full max-w-4xl flex-col rounded-md border border-neutral-200 bg-white shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-4 border-b border-neutral-200 px-5 py-3.5">
+              <div className="min-w-0">
+                <h2 className="text-sm font-semibold text-neutral-950 truncate">
+                  {viewingPO.poNumber} ({viewingPO.poType} PO)
+                </h2>
+                <p className="text-xs text-neutral-500 mt-0.5 truncate">
+                  {viewingPO.clientName} ({viewingPO.clientId})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setViewingPOId(null)}
+                aria-label="Close modal"
+                className="rounded p-1 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
 
-      {/* View PO Details Drawer */}
-      <Drawer
-        open={Boolean(viewingPO)}
-        onClose={() => setViewingPOId(null)}
-        title={viewingPO ? `${viewingPO.poNumber} (${viewingPO.poType} PO)` : 'PO Details'}
-        subtitle={viewingPO ? `${viewingPO.clientName} (${viewingPO.clientId})` : undefined}
-        widthClass="max-w-2xl"
-        footer={
-          viewingPO ? (
-            <>
+            <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4 text-xs">
+              <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div className="rounded border border-neutral-200 p-3">
+                  <dt className="text-[11px] text-neutral-500">PO ID</dt>
+                  <dd className="mt-0.5 font-semibold text-neutral-950">
+                    {viewingPO.poId || viewingPO.poNumber}
+                  </dd>
+                </div>
+                <div className="rounded border border-neutral-200 p-3">
+                  <dt className="text-[11px] text-neutral-500">PO Number</dt>
+                  <dd className="mt-0.5 font-semibold text-neutral-950">{viewingPO.poNumber}</dd>
+                </div>
+                <div className="rounded border border-neutral-200 p-3">
+                  <dt className="text-[11px] text-neutral-500">PO Type</dt>
+                  <dd className="mt-0.5 font-medium text-neutral-950">{viewingPO.poType} PO</dd>
+                </div>
+                <div className="rounded border border-neutral-200 p-3">
+                  <dt className="text-[11px] text-neutral-500">Status</dt>
+                  <dd className="mt-0.5 font-medium text-neutral-950">{viewingPO.status}</dd>
+                </div>
+                <div className="rounded border border-neutral-200 p-3">
+                  <dt className="text-[11px] text-neutral-500">Project</dt>
+                  <dd className="mt-0.5 font-medium text-neutral-950">
+                    {viewingPO.project || '—'}
+                  </dd>
+                </div>
+                <div className="rounded border border-neutral-200 p-3">
+                  <dt className="text-[11px] text-neutral-500">Amount</dt>
+                  <dd className="mt-0.5 font-medium text-neutral-950">
+                    {viewingPO.amount ? formatINR(viewingPO.amount) : '—'}
+                  </dd>
+                </div>
+                <div className="rounded border border-neutral-200 p-3">
+                  <dt className="text-[11px] text-neutral-500">PO Start Date</dt>
+                  <dd className="mt-0.5 font-medium text-neutral-950">
+                    {formatDate(viewingPO.poStartDate)}
+                  </dd>
+                </div>
+                <div className="rounded border border-neutral-200 p-3">
+                  <dt className="text-[11px] text-neutral-500">PO End Date</dt>
+                  <dd className="mt-0.5 font-medium text-neutral-950">
+                    {formatDate(viewingPO.poEndDate)}
+                  </dd>
+                </div>
+              </dl>
+
+              <div>
+                <h3 className="text-xs font-semibold text-neutral-900 mb-2">
+                  Allocated Employees ({viewingPO.allocations.length})
+                </h3>
+                <div className="overflow-x-auto rounded border border-neutral-200">
+                  <table className="w-full border-collapse text-left">
+                    {renderEmployeeTableHeaders(false, false)}
+                    <tbody className="divide-y divide-neutral-200 text-xs">
+                      {viewingPO.allocations.map((alloc) =>
+                        renderAllocationRow(viewingPO, alloc, false, false, false),
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-neutral-200 bg-neutral-50 px-5 py-3 rounded-b-md">
+              <button
+                type="button"
+                onClick={() => setViewingPOId(null)}
+                className="rounded border border-neutral-300 bg-white px-3.5 py-1.5 text-xs font-medium text-neutral-800 hover:bg-neutral-100"
+              >
+                Close
+              </button>
               {viewingPO.status !== 'Renewal In Progress' && (
                 <button
                   type="button"
@@ -1059,168 +1250,217 @@ export const POPage: React.FC = () => {
               >
                 Edit PO
               </button>
-            </>
-          ) : undefined
-        }
-      >
-        {viewingPO && (
-          <div className="space-y-4 text-xs">
-            <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-              <div className="rounded border border-neutral-200 p-3">
-                <dt className="text-[11px] text-neutral-500">PO Number</dt>
-                <dd className="mt-0.5 font-semibold text-neutral-950">{viewingPO.poNumber}</dd>
-              </div>
-              <div className="rounded border border-neutral-200 p-3">
-                <dt className="text-[11px] text-neutral-500">PO Type</dt>
-                <dd className="mt-0.5 font-medium text-neutral-950">{viewingPO.poType} PO</dd>
-              </div>
-              <div className="rounded border border-neutral-200 p-3">
-                <dt className="text-[11px] text-neutral-500">PO Start Date</dt>
-                <dd className="mt-0.5 font-medium text-neutral-950">
-                  {formatDate(viewingPO.poStartDate)}
-                </dd>
-              </div>
-              <div className="rounded border border-neutral-200 p-3">
-                <dt className="text-[11px] text-neutral-500">PO End Date</dt>
-                <dd className="mt-0.5 font-medium text-neutral-950">
-                  {formatDate(viewingPO.poEndDate)}
-                </dd>
-              </div>
-            </dl>
-
-            <div>
-              <h3 className="text-xs font-semibold text-neutral-900 mb-2">
-                Allocated Employees ({viewingPO.allocations.length})
-              </h3>
-              <div className="overflow-x-auto rounded border border-neutral-200">
-                <table className="w-full border-collapse text-left">
-                  {renderEmployeeTableHeaders(false)}
-                  <tbody className="divide-y divide-neutral-200 text-xs">
-                    {viewingPO.allocations.map((alloc) =>
-                      renderAllocationRow(viewingPO, alloc, false, false),
-                    )}
-                  </tbody>
-                </table>
-              </div>
             </div>
           </div>
-        )}
-      </Drawer>
+        </div>
+      )}
 
-      {/* Upload PO Document Drawer */}
-      <Drawer
-        open={Boolean(uploadPO)}
-        onClose={() => setUploadPOId(null)}
-        title={uploadPO ? `PO Documents — ${uploadPO.poNumber}` : 'Upload PO Document'}
-        subtitle={uploadPO ? `${uploadPO.clientName} · ${uploadPO.poType} PO` : undefined}
-        widthClass="max-w-lg"
-        footer={
-          <button
-            type="button"
+      {/* Upload PO Document Centered Modal */}
+      {uploadPO && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">
+          <div
+            className="fixed inset-0 bg-black/45"
             onClick={() => setUploadPOId(null)}
-            className="rounded border border-neutral-300 bg-white px-3.5 py-1.5 text-xs font-medium text-neutral-800 hover:bg-neutral-100"
+            aria-hidden="true"
+          />
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`PO Documents — ${uploadPO.poNumber}`}
+            className="relative z-10 flex max-h-[85vh] w-full max-w-lg flex-col rounded-md border border-neutral-200 bg-white shadow-2xl"
           >
-            Close
-          </button>
-        }
-      >
-        {uploadPO && (
-          <div className="space-y-4 text-xs">
-            <div className="rounded border border-dashed border-neutral-300 bg-neutral-50 p-4 text-center space-y-2">
-              <Upload className="w-5 h-5 text-blue-600 mx-auto" />
-              <div className="font-medium text-neutral-900">
-                Upload signed PO or SOW document
+            <div className="flex items-start justify-between gap-4 border-b border-neutral-200 px-5 py-3.5">
+              <div className="min-w-0">
+                <h2 className="text-sm font-semibold text-neutral-950 truncate">
+                  PO Documents — {uploadPO.poNumber}
+                </h2>
+                <p className="text-xs text-neutral-500 mt-0.5 truncate">
+                  {uploadPO.clientName} · {uploadPO.poType} PO
+                </p>
               </div>
-              <p className="text-[11px] text-neutral-500">
-                PDF, DOCX, XLSX, or image files supported.
-              </p>
-              <input
-                ref={poFileInputRef}
-                type="file"
-                className="hidden"
-                accept=".pdf,.doc,.docx,.xls,.xlsx,.png,.jpg,.jpeg"
-                onChange={async (e) => {
-                  const file = e.target.files?.[0];
-                  if (!file || !uploadPO) return;
-                  try {
-                    const fileId = `po-doc-${uploadPO.id}-${Date.now()}`;
-                    const stored = await saveFileToStore(fileId, file);
-                    uploadPODocument(uploadPO.id, stored);
-                  } catch {
-                    pushToast('error', 'Upload Failed', 'Unable to store PO document.');
-                  } finally {
-                    e.target.value = '';
-                  }
-                }}
-              />
               <button
                 type="button"
-                onClick={() => poFileInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 rounded bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
+                onClick={() => setUploadPOId(null)}
+                aria-label="Close modal"
+                className="rounded p-1 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900"
               >
-                <Upload className="w-3.5 h-3.5" />
-                Choose File
+                <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div>
-              <h4 className="text-xs font-semibold text-neutral-900 mb-2">
-                Uploaded Documents ({uploadPO.documents?.length ?? 0})
-              </h4>
-              {!uploadPO.documents || uploadPO.documents.length === 0 ? (
-                <p className="text-neutral-500">No PO documents uploaded yet.</p>
-              ) : (
-                <div className="divide-y divide-neutral-200 rounded border border-neutral-200">
-                  {uploadPO.documents.map((doc) => (
-                    <div
-                      key={doc.id}
-                      className="flex items-center justify-between gap-2 px-3 py-2"
-                    >
-                      <div className="min-w-0">
-                        <div className="font-medium text-neutral-900 truncate">{doc.name}</div>
-                        <div className="text-[11px] text-neutral-500">
-                          {formatDateTime(doc.uploadedAt)}
-                        </div>
-                      </div>
-                      {doc.fileId && (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            const record = await getFileFromStore(doc.fileId!);
-                            if (!record) {
-                              pushToast('error', 'File Not Found', 'Document binary not found.');
-                              return;
-                            }
-                            const url = URL.createObjectURL(record.blob);
-                            const a = document.createElement('a');
-                            a.href = url;
-                            a.download = doc.name;
-                            a.click();
-                            URL.revokeObjectURL(url);
-                          }}
-                          className="inline-flex items-center gap-1 rounded border border-neutral-300 bg-white px-2 py-1 text-[11px] font-medium text-neutral-800 hover:bg-neutral-50 shrink-0"
-                        >
-                          <Download className="w-3 h-3" />
-                          Download
-                        </button>
-                      )}
-                    </div>
-                  ))}
+            <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4 text-xs">
+              <div className="rounded border border-dashed border-neutral-300 bg-neutral-50 p-4 text-center space-y-2">
+                <Upload className="w-5 h-5 text-blue-600 mx-auto" />
+                <div className="font-medium text-neutral-900">
+                  Upload signed PO or SOW document
                 </div>
-              )}
+                <p className="text-[11px] text-neutral-500">
+                  PDF, DOCX, XLSX, or image files supported.
+                </p>
+                <input
+                  ref={poFileInputRef}
+                  type="file"
+                  className="hidden"
+                  accept=".pdf,.doc,.docx,.xls,.xlsx,.png,.jpg,.jpeg"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (!file || !uploadPO) return;
+                    try {
+                      const fileId = `po-doc-${uploadPO.id}-${Date.now()}`;
+                      const stored = await saveFileToStore(fileId, file);
+                      uploadPODocument(uploadPO.id, stored);
+                    } catch {
+                      pushToast('error', 'Upload Failed', 'Unable to store PO document.');
+                    } finally {
+                      e.target.value = '';
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => poFileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 rounded bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  Choose File
+                </button>
+              </div>
+
+              <div>
+                <h4 className="text-xs font-semibold text-neutral-900 mb-2">
+                  Uploaded Documents ({uploadPO.documents?.length ?? 0})
+                </h4>
+                {!uploadPO.documents || uploadPO.documents.length === 0 ? (
+                  <p className="text-neutral-500">No PO documents uploaded yet.</p>
+                ) : (
+                  <div className="divide-y divide-neutral-200 rounded border border-neutral-200">
+                    {uploadPO.documents.map((doc) => (
+                      <div
+                        key={doc.id}
+                        className="flex items-center justify-between gap-2 px-3 py-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-medium text-neutral-900 truncate">{doc.name}</div>
+                          <div className="text-[11px] text-neutral-500">
+                            {formatDateTime(doc.uploadedAt)}
+                          </div>
+                        </div>
+                        {doc.fileId && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const record = await getFileFromStore(doc.fileId!);
+                              if (!record) {
+                                pushToast('error', 'File Not Found', 'Document binary not found.');
+                                return;
+                              }
+                              const url = URL.createObjectURL(record.blob);
+                              const a = document.createElement('a');
+                              a.href = url;
+                              a.download = doc.name;
+                              a.click();
+                              URL.revokeObjectURL(url);
+                            }}
+                            className="inline-flex items-center gap-1 rounded border border-neutral-300 bg-white px-2 py-1 text-[11px] font-medium text-neutral-800 hover:bg-neutral-50 shrink-0"
+                          >
+                            <Download className="w-3 h-3" />
+                            Download
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-neutral-200 bg-neutral-50 px-5 py-3 rounded-b-md">
+              <button
+                type="button"
+                onClick={() => setUploadPOId(null)}
+                className="rounded border border-neutral-300 bg-white px-3.5 py-1.5 text-xs font-medium text-neutral-800 hover:bg-neutral-100"
+              >
+                Close
+              </button>
             </div>
           </div>
-        )}
-      </Drawer>
+        </div>
+      )}
 
-      {/* PO Activity History Drawer */}
-      <HistoryDrawer
-        open={Boolean(historyPO)}
-        onClose={() => setHistoryPOId(null)}
-        title={historyPO ? `History — ${historyPO.poNumber}` : 'PO History'}
-        subtitle={historyPO ? `${historyPO.clientName} · ${historyPO.poType} PO` : undefined}
-        entries={resolvedPOHistory}
-      />
+      {/* PO Activity History Centered Modal */}
+      {historyPO && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">
+          <div
+            className="fixed inset-0 bg-black/45"
+            onClick={() => setHistoryPOId(null)}
+            aria-hidden="true"
+          />
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`History — ${historyPO.poNumber}`}
+            className="relative z-10 flex max-h-[85vh] w-full max-w-lg flex-col rounded-md border border-neutral-200 bg-white shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-4 border-b border-neutral-200 px-5 py-3.5">
+              <div className="min-w-0">
+                <h2 className="text-sm font-semibold text-neutral-950 truncate">
+                  History — {historyPO.poNumber}
+                </h2>
+                <p className="text-xs text-neutral-500 mt-0.5 truncate">
+                  {historyPO.clientName} · {historyPO.poType} PO
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setHistoryPOId(null)}
+                aria-label="Close modal"
+                className="rounded p-1 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto px-5 py-4">
+              {resolvedPOHistory.length === 0 ? (
+                <p className="text-xs text-neutral-500">No activity recorded yet.</p>
+              ) : (
+                <ol className="relative border-l border-neutral-200 ml-2.5 space-y-4">
+                  {[...resolvedPOHistory]
+                    .sort(
+                      (a, b) =>
+                        new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime(),
+                    )
+                    .map((entry) => (
+                      <li key={entry.id} className="pl-4">
+                        <span className="absolute -left-[5px] mt-1.5 h-2.5 w-2.5 rounded-full border-2 border-white bg-blue-600" />
+                        <div className="text-xs font-semibold text-neutral-950">
+                          {entry.action}
+                        </div>
+                        {entry.description && (
+                          <p className="text-xs text-neutral-600 mt-0.5">{entry.description}</p>
+                        )}
+                        <div className="mt-1 flex items-center gap-1 text-[11px] text-neutral-500">
+                          <Clock className="w-3 h-3" />
+                          <span>{formatDateTime(entry.timestamp)}</span>
+                        </div>
+                      </li>
+                    ))}
+                </ol>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-neutral-200 bg-neutral-50 px-5 py-3 rounded-b-md">
+              <button
+                type="button"
+                onClick={() => setHistoryPOId(null)}
+                className="rounded border border-neutral-300 bg-white px-3.5 py-1.5 text-xs font-medium text-neutral-800 hover:bg-neutral-100"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Employee 360 Profile Drawer */}
       <EmployeeProfileDrawer
