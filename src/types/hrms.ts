@@ -24,6 +24,66 @@ export interface GeneratedOfferDocument {
   fileName: string;
 }
 
+export interface OfferLetterDraft {
+  offerReference: string;
+  offerDate: string;
+  salutation: Salutation;
+  candidateName: string;
+  relationshipType: 'C/O' | 'S/O' | 'D/O';
+  parentName: string;
+  addressLine1: string;
+  addressLine2: string;
+  landmark: string;
+  city: string;
+  district: string;
+  state: string;
+  pinCode: string;
+  country: string;
+  designation: string;
+  joiningDate: string;
+  workLocation: string;
+  annualCtc: number;
+  annualCtcWords: string;
+  basic: number;
+  hra: number;
+  specialAllowance: number;
+  bonus: number;
+  pf: number;
+  esi: number;
+  gratuity: number;
+  mediclaim: number;
+  employmentTerms: {
+    commencementDate: string;
+    workLocation: string;
+    clientLocation: string;
+    probationMonths: number;
+    minimumServingMonths: number;
+    noticeDays: number;
+    workStartTime: string;
+    workEndTime: string;
+    lunchBreak: string;
+    workingDays: string;
+    retirementAge: number;
+    reimbursementPeriod: string;
+  };
+  clauses: string[];
+  joiningDocuments: string[];
+  company: {
+    legalName: string;
+    address: string;
+    city: string;
+    state: string;
+    pinCode: string;
+    telephone: string;
+    cin: string;
+    hrEmail: string;
+    signatoryName: string;
+    signatoryDesignation: string;
+  };
+  renderedHtml: string;
+  updatedAt: string;
+}
+
 export interface GeneratedEmploymentDocument {
   letterNumber: string;
   confirmedDoj: string;
@@ -85,6 +145,7 @@ export interface OfferedCandidate {
   offerNumber: string;
   status: OfferStatus;
   generatedOffer: GeneratedOfferDocument | null;
+  offerDraft?: OfferLetterDraft;
   offerSentAt?: string;
   reminderSentAt?: string;
   respondedAt?: string;

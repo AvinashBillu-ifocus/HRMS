@@ -7,6 +7,7 @@ import type {
   HRMSState,
   JoiningCandidate,
   MasterEmployee,
+  OfferLetterDraft,
   OfferedCandidate,
   SimulatedEmailLog,
   StoredFileRef,
@@ -51,6 +52,7 @@ interface HRMSContextValue {
   nextCandidateIdPreview: string;
   addOfferedCandidate: (form: CandidateFormData) => OfferedCandidate;
   updateOfferedCandidate: (id: string, form: CandidateFormData) => { invalidatedOffer: boolean };
+  saveOfferDraft: (id: string, draft: OfferLetterDraft) => { success: boolean; error?: string };
   deleteOfferedCandidate: (id: string) => void;
   generateOfferForCandidate: (id: string) => { success: boolean; error?: string };
   sendOfferForCandidate: (id: string) => { success: boolean; responseUrl?: string; error?: string };
@@ -303,6 +305,68 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { invalidatedOffer };
     },
     [pushToast],
+  );
+
+  const saveOfferDraft = useCallback(
+    (id: string, draft: OfferLetterDraft): { success: boolean; error?: string } => {
+      const candidate = state.offeredCandidates.find((c) => c.id === id);
+      if (!candidate) return { success: false, error: 'Candidate not found.' };
+
+      const nameParts = draft.candidateName.trim().split(/\s+/);
+      const firstName = nameParts.shift() || '';
+      const lastName = nameParts.join(' ') || firstName;
+      const renderedText = draft.renderedHtml.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+      const nowIso = new Date().toISOString();
+      const preservingSentVersion = Boolean(candidate.offerSentAt && candidate.generatedOffer);
+
+      setState((prev) => ({
+        ...prev,
+        offeredCandidates: prev.offeredCandidates.map((c) => {
+          if (c.id !== id) return c;
+          const preservingSentVersion = Boolean(c.offerSentAt && c.generatedOffer);
+          return {
+            ...c,
+            salutation: draft.salutation,
+            firstName,
+            lastName,
+            fatherName: draft.parentName,
+            addressLine1: draft.addressLine1,
+            addressLine2: draft.addressLine2,
+            city: draft.city,
+            state: draft.state,
+            pinCode: draft.pinCode,
+            designation: draft.designation,
+            annualCtc: draft.annualCtc,
+            annualCtcWords: draft.annualCtcWords,
+            dateOfJoining: draft.joiningDate,
+            offerLetterDate: draft.offerDate,
+            offerNumber: draft.offerReference,
+            offerDraft: draft,
+            status: preservingSentVersion ? c.status : 'Send',
+            generatedOffer: preservingSentVersion
+              ? c.generatedOffer
+              : {
+                offerNumber: draft.offerReference,
+                generatedAt: nowIso,
+                renderedHtml: draft.renderedHtml,
+                renderedText,
+                fileName: `Offer_Letter_${c.candidateId}_${firstName}_${lastName}.pdf`.replace(/\s+/g, '_'),
+              },
+            updatedAt: nowIso,
+          };
+        }),
+      }));
+
+      pushToast(
+        preservingSentVersion ? 'info' : 'success',
+        preservingSentVersion ? 'Draft Saved' : 'Offer Letter Generated',
+        preservingSentVersion
+          ? 'This draft was saved without replacing the already-sent offer.'
+          : 'The latest offer letter draft was generated and saved.',
+      );
+      return { success: true };
+    },
+    [state.offeredCandidates, pushToast],
   );
 
   const deleteOfferedCandidate = useCallback(
@@ -1563,6 +1627,7 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         nextCandidateIdPreview,
         addOfferedCandidate,
         updateOfferedCandidate,
+        saveOfferDraft,
         deleteOfferedCandidate,
         generateOfferForCandidate,
         sendOfferForCandidate,

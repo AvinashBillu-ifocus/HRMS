@@ -1,128 +1,651 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { AlertCircle, ArrowLeft, FileText } from 'lucide-react';
-import { useHRMS } from '../context/HRMSContext';
 import {
-  getMissingOfferFields,
-  populateOfferTemplate,
-} from '../templates/offerLetterTemplate';
-import { getFullName } from '../utils/formatters';
+  ArrowLeft,
+  ArrowUp,
+  ArrowDown,
+  Bold,
+  Italic,
+  List,
+  ListOrdered,
+  Redo2,
+  Table2,
+  Underline,
+  Undo2,
+  ZoomIn,
+  ZoomOut,
+  Link,
+  FileText,
+  ChevronLeft,
+  ChevronRight,
+  Trash2,
+  Plus,
+} from 'lucide-react';
+import { useHRMS } from '../context/HRMSContext';
+import type { OfferLetterDraft, OfferedCandidate } from '../types/hrms';
+import { convertAmountToIndianWords } from '../utils/numberToWords';
+import { formatDate, formatINR, getFullName } from '../utils/formatters';
+
+const DEFAULT_CLAUSES = [
+  'Your date of commencement of employment shall be effective from the joining date stated in this offer and shall be based in our Bangalore office. Further you may be required to travel to any other client location for a duration depending on the assigned work.',
+  'Your services shall be available for the benefit of all our associate companies at the sole discretion of the management.',
+  'The position in which you are appointed is one of the utmost confidence and requires a high degree of personal and professional integrity.',
+  'Your Remuneration and Allowance Details shall be as given in the Annexure - A.',
+  'Your appointment with the Company would require you to be bound by all rules, regulations and guidelines issued by the company from time to time, in relation to personal and professional conduct, discipline, non-disclosure of confidential information and the information security. You are also required to execute the Non-Disclosure Agreement with the Company.',
+  'All work done in the company, data and systems of the Company and its clients shall be kept confidential and must not be disclosed to any third parties.',
+  'All software, programs, codes, manuals and documentation of any kind developed by you during your tenure shall be property of the Company.',
+  'Your appointment is subject to satisfactory reference and background checks.',
+  'You would also be eligible for reimbursements and other benefits based on prior approval from your Manager and prevailing Company protocol, subject to applicable tax deductions.',
+  'You shall be placed on probation for a period of 3 months from the date of your employment. The Company reserves the right either to confirm your employment or extend your probationary period depending upon your satisfactory performance.',
+  'Company working hours shall be 9:30 AM to 6:30 PM including one hour lunch. Working hours may change based on business requirements. Your workday shall be from Monday to Friday.',
+  'By accepting this offer, you acknowledge that if you choose to resign from the company within one year of your joining, you may be required to reimburse the company for expenses incurred for training, additional bonuses, onboarding or relocation, if applicable.',
+  'You will retire in the normal course from the service of the Company at the age of superannuation, which is the day following your 60th birthday.',
+  'During employment with the Company, you shall not undertake any part-time or full-time job or business of any nature whatsoever.',
+  'In case of your resignation post the minimum serving period, you agree to serve a notice period of 60 days without availing unauthorized leaves.',
+  'The Company reserves the right to terminate your services without notice or compensation as a part of disciplinary action in situations including violation of code of conduct, criminal prosecution, violation of the non-disclosure agreement, breach of employment conditions, trust or financial integrity.',
+  'Your appointment is based on the Pre-Employment Health Declaration submitted and signed by you prior to accepting this offer. In the event of misrepresentation or deliberate withholding of material information, the Company reserves the right to initiate appropriate disciplinary, contractual or legal action.',
+];
+
+const DEFAULT_DOCUMENTS = [
+  'Self-attested photocopies of your educational documents',
+  '5 passport size photographs',
+  'Relieving letter/s from previous employer/s, if applicable',
+  'Recent salary statement/s and/or pay slips, if applicable',
+  'PF account details',
+  'Income Tax deduction certificate from the previous employer',
+  'Copy of PAN and Aadhaar',
+  'Address Proof - Voter ID / Passport / Driving License / Rental Agreement',
+  'Alternative Address and Emergency Contact Details',
+];
+
+function createDraft(candidate: OfferedCandidate): OfferLetterDraft {
+  if (candidate.offerDraft) return candidate.offerDraft;
+  if (candidate.id && typeof localStorage !== 'undefined') {
+    try {
+      const saved = localStorage.getItem(`ifocus_offer_draft_${candidate.id}`);
+      if (saved) return JSON.parse(saved) as OfferLetterDraft;
+    } catch {
+      // Fall back to candidate data when a draft cannot be parsed.
+    }
+  }
+  const monthly = candidate.annualCtc > 0 ? candidate.annualCtc / 12 : 0;
+  const basic = Math.round(monthly * 0.5);
+  const hra = Math.round(monthly * 0.25);
+  const specialAllowance = Math.max(0, Math.round(monthly - basic - hra));
+  const annualCtcWords = convertAmountToIndianWords(candidate.annualCtc);
+  return {
+    offerReference: candidate.offerNumber,
+    offerDate: candidate.offerLetterDate,
+    salutation: candidate.salutation,
+    candidateName: getFullName(candidate),
+    relationshipType: 'S/O',
+    parentName: candidate.fatherName,
+    addressLine1: candidate.addressLine1,
+    addressLine2: candidate.addressLine2,
+    landmark: '',
+    city: candidate.city,
+    district: '',
+    state: candidate.state,
+    pinCode: candidate.pinCode,
+    country: 'India',
+    designation: candidate.designation,
+    joiningDate: candidate.dateOfJoining,
+    workLocation: 'Bengaluru, Karnataka, India',
+    annualCtc: candidate.annualCtc,
+    annualCtcWords,
+    basic,
+    hra,
+    specialAllowance,
+    bonus: 0,
+    pf: 0,
+    esi: 0,
+    gratuity: 0,
+    mediclaim: 0,
+    employmentTerms: {
+      commencementDate: candidate.dateOfJoining,
+      workLocation: 'Bengaluru, Karnataka, India',
+      clientLocation: '',
+      probationMonths: 3,
+      minimumServingMonths: 0,
+      noticeDays: 60,
+      workStartTime: '9:30 AM',
+      workEndTime: '6:30 PM',
+      lunchBreak: '1 hour',
+      workingDays: 'Monday to Friday',
+      retirementAge: 60,
+      reimbursementPeriod: '1 year',
+    },
+    clauses: DEFAULT_CLAUSES,
+    joiningDocuments: DEFAULT_DOCUMENTS,
+    company: {
+      legalName: 'iFocus Systec (India) Pvt. Ltd.',
+      address: 'No. 413, 15th Cross 2nd Floor, 5th Main, Above Federal Bank',
+      city: 'Bengaluru',
+      state: 'Karnataka',
+      pinCode: '560078',
+      telephone: '080-40997109',
+      cin: 'U72900KA2017PTC120202',
+      hrEmail: 'hr@ifocussystec.com',
+      signatoryName: 'Agamya Ruben',
+      signatoryDesignation: 'HR Lead',
+    },
+    renderedHtml: '',
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+type TabName = 'Candidate & Offer' | 'Employment Terms' | 'Compensation' | 'Company & Signatory';
 
 export const OfferLetterGenerationPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const { state, generateOfferForCandidate } = useHRMS();
-
+  const { state, saveOfferDraft } = useHRMS();
   const candidate = useMemo(
     () => state.offeredCandidates.find((c) => c.id === id) ?? null,
     [state.offeredCandidates, id],
   );
-
-  const missingFields = useMemo(
-    () => (candidate ? getMissingOfferFields(candidate) : []),
-    [candidate],
+  const [activeTab, setActiveTab] = useState<TabName>('Candidate & Offer');
+  const [draft, setDraft] = useState<OfferLetterDraft>(() =>
+    candidate ? createDraft(candidate) : createDraft({
+      id: '',
+      candidateId: '',
+      salutation: 'Mr.',
+      firstName: '',
+      lastName: '',
+      fatherName: '',
+      email: '',
+      phone: '',
+      addressLine1: '',
+      addressLine2: '',
+      city: '',
+      state: '',
+      pinCode: '',
+      designation: '',
+      annualCtc: 0,
+      annualCtcWords: '',
+      dateOfJoining: '',
+      offerLetterDate: '',
+      offerNumber: '',
+      status: 'Letter Generation',
+      generatedOffer: null,
+      createdAt: '',
+      updatedAt: '',
+    }),
   );
+  const [page, setPage] = useState(1);
+  const [zoom, setZoom] = useState(72);
+  const documentRef = useRef<HTMLDivElement>(null);
 
-  const previewText = useMemo(
-    () => (candidate ? populateOfferTemplate(candidate) : ''),
-    [candidate],
-  );
+  useEffect(() => {
+    if (id) {
+      localStorage.setItem(`ifocus_offer_draft_${id}`, JSON.stringify(draft));
+    }
+  }, [draft, id]);
 
   if (!candidate) {
     return (
-      <div className="mx-auto max-w-4xl space-y-4">
-        <div className="rounded-md border border-neutral-200 bg-white p-6 text-xs text-neutral-700">
-          Candidate record not found.
-        </div>
-        <button
-          type="button"
-          onClick={() => navigate('/offered-candidates')}
-          className="inline-flex items-center gap-1.5 rounded border border-neutral-300 bg-white px-3.5 py-1.5 text-xs font-medium text-neutral-800 hover:bg-neutral-100"
-        >
-          <ArrowLeft className="w-3.5 h-3.5" />
-          Back
-        </button>
+      <div className="h-full flex items-center justify-center p-6">
+        <div className="rounded border border-neutral-200 bg-white p-6 text-xs">Candidate record not found.</div>
       </div>
     );
   }
 
-  const hasMissingFields = missingFields.length > 0;
-
-  const handleGenerate = () => {
-    const result = generateOfferForCandidate(candidate.id);
-    if (result.success) {
-      navigate('/offered-candidates');
-    }
+  const setField = <K extends keyof OfferLetterDraft>(key: K, value: OfferLetterDraft[K]) => {
+    setDraft((prev) => ({ ...prev, [key]: value, updatedAt: new Date().toISOString() }));
   };
 
+  const monthlyGross = draft.basic + draft.hra + draft.specialAllowance + draft.bonus;
+  const monthlyContribution = draft.pf + draft.esi + draft.gratuity + draft.mediclaim;
+  const monthlyCtc = monthlyGross + monthlyContribution;
+  const annualCtc = monthlyCtc * 12;
+  const annualCtcWords = convertAmountToIndianWords(annualCtc);
+  const annualGross = monthlyGross * 12;
+  const annualContribution = monthlyContribution * 12;
+
+  const updateName = (value: string) => setField('candidateName', value);
+  const updateFieldText = (field: string, value: string) => {
+    if (field === 'candidateName') setField('candidateName', value);
+    if (field === 'designation') setField('designation', value);
+    if (field === 'offerReference') setField('offerReference', value);
+    if (field === 'offerDate') setField('offerDate', value);
+    if (field === 'joiningDate') {
+      setField('joiningDate', value);
+      setDraft((prev) => ({
+        ...prev,
+        employmentTerms: { ...prev.employmentTerms, commencementDate: value },
+      }));
+    }
+    if (field === 'workLocation') setField('workLocation', value);
+  };
+
+  const formatInputNumber = (value: string) => Math.max(0, Number(value.replace(/,/g, '')) || 0);
+
+  const inputClass =
+    'h-8 w-full rounded border border-neutral-300 bg-white px-2.5 text-xs text-neutral-900 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100';
+  const labelClass = 'mb-1 block text-xs font-medium text-neutral-700';
+
+  const handleGenerate = () => {
+    if (!draft.offerReference.trim() || !draft.offerDate || !draft.joiningDate) {
+      alert('Please complete the offer reference, offer date and joining date.');
+      return;
+    }
+    if (!draft.company.signatoryName.trim() || !draft.company.legalName.trim()) {
+      alert('Please complete the company and authorized signatory details.');
+      return;
+    }
+    if (new Date(draft.joiningDate) < new Date(draft.offerDate)) {
+      alert('Joining date cannot be earlier than the offer date.');
+      return;
+    }
+    if (draft.annualCtc !== annualCtc) {
+      alert(`Target annual CTC (${formatINR(draft.annualCtc)}) does not match the salary breakup (${formatINR(annualCtc)}).`);
+      return;
+    }
+    const html = documentRef.current?.innerHTML || '';
+    if (html.includes('${')) {
+      alert('Please resolve unresolved template placeholders before generating.');
+      return;
+    }
+    const finalDraft = { ...draft, annualCtc, annualCtcWords, renderedHtml: html, updatedAt: new Date().toISOString() };
+    setDraft(finalDraft);
+    saveOfferDraft(candidate.id, finalDraft);
+  };
+
+  const runFormat = (command: string, value?: string) => {
+    document.execCommand(command, false, value);
+  };
+
+  const Editable = ({ field, children }: { field: string; children: React.ReactNode }) => (
+    <span
+      contentEditable
+      suppressContentEditableWarning
+      data-field={field}
+      onInput={(event) => updateFieldText(field, event.currentTarget.textContent || '')}
+      className="cursor-text outline-none"
+    >
+      {children}
+    </span>
+  );
+
+  const tabs: TabName[] = [
+    'Candidate & Offer',
+    'Employment Terms',
+    'Compensation',
+    'Company & Signatory',
+  ];
+
   return (
-    <div className="mx-auto max-w-4xl space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="h-full flex flex-col overflow-hidden bg-white">
+      <header className="h-[72px] shrink-0 border-b border-neutral-200 px-6 flex items-center justify-between">
         <div>
-          <h1 className="text-lg font-semibold text-neutral-950 tracking-tight">
-            Generate Offer Letter
-          </h1>
-          <p className="text-xs text-neutral-500 mt-0.5">
-            {getFullName(candidate)} — {candidate.designation} ({candidate.candidateId})
+          <h1 className="text-lg font-semibold text-neutral-950">Generate Offer Letter</h1>
+          <p className="mt-1 text-xs text-neutral-500">
+            {draft.candidateName} — {draft.designation} ({draft.offerReference})
           </p>
         </div>
-
-        <div className="flex items-center gap-2">
+        <div className="flex gap-2">
           <button
             type="button"
             onClick={() => navigate('/offered-candidates')}
-            className="inline-flex items-center gap-1.5 rounded border border-neutral-300 bg-white px-3.5 py-1.5 text-xs font-medium text-neutral-800 hover:bg-neutral-100"
+            className="h-9 inline-flex items-center gap-1.5 rounded border border-neutral-300 bg-white px-3.5 text-xs font-medium hover:bg-neutral-100"
           >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            Back
+            <ArrowLeft className="h-3.5 w-3.5" /> Back
           </button>
           <button
             type="button"
-            disabled={hasMissingFields}
             onClick={handleGenerate}
-            className="inline-flex items-center gap-1.5 rounded bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-45"
+            className="h-9 inline-flex items-center gap-1.5 rounded bg-blue-600 px-4 text-xs font-medium text-white hover:bg-blue-700"
           >
-            <FileText className="w-3.5 h-3.5" />
-            Generate Offer Letter
+            <FileText className="h-3.5 w-3.5" /> Generate Offer Letter
           </button>
         </div>
-      </div>
+      </header>
 
-      {hasMissingFields && (
-        <div className="rounded border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-700">
-          <div className="flex items-center gap-2 font-semibold">
-            <AlertCircle className="w-4 h-4 shrink-0" />
-            <span>Missing Mandatory Fields</span>
-          </div>
-          <p className="mt-1">
-            Please edit the candidate record to complete:{' '}
-            <span className="font-medium">
-              {missingFields.map((f) => f.label).join(', ')}
-            </span>
-            .
-          </p>
-        </div>
-      )}
+      <div className="flex flex-1 min-h-0">
+        <aside className="w-[40%] min-w-[390px] border-r border-neutral-200 bg-white flex flex-col">
+          <nav className="h-12 shrink-0 flex items-center border-b border-neutral-200 overflow-x-auto px-3">
+            {tabs.map((tab) => (
+              <button
+                key={tab}
+                type="button"
+                onClick={() => setActiveTab(tab)}
+                className={`h-full whitespace-nowrap px-3 text-xs font-medium border-b-2 ${
+                  activeTab === tab
+                    ? 'border-blue-600 text-blue-600'
+                    : 'border-transparent text-neutral-600 hover:text-neutral-950'
+                }`}
+              >
+                {tab}
+              </button>
+            ))}
+          </nav>
 
-      <div className="rounded-md border border-neutral-200 bg-white shadow-sm overflow-hidden">
-        <div className="h-1.5 w-full bg-blue-600" />
-        <div className="p-6 sm:p-8 space-y-5 text-[13px] leading-relaxed text-neutral-900 font-sans">
-          <div className="whitespace-pre-wrap">{previewText}</div>
-          <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-neutral-100">
-            <a
-              href={`/offer-response/${candidate.responseToken}?action=accept`}
-              className="inline-flex items-center justify-center rounded bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-blue-700"
-            >
-              Accept Offer
-            </a>
-            <a
-              href={`/offer-response/${candidate.responseToken}?action=reject`}
-              className="inline-flex items-center justify-center rounded border border-red-300 bg-red-50 px-4 py-2 text-xs font-medium text-red-700 hover:bg-red-100"
-            >
-              Reject Offer
-            </a>
+          <div className="flex-1 overflow-y-auto p-5">
+            {activeTab === 'Candidate & Offer' && (
+              <div className="space-y-5">
+                <section>
+                  <h2 className="mb-3 text-xs font-semibold text-neutral-900">Offer Details</h2>
+                  <div className="grid grid-cols-2 gap-3">
+                    <label><span className={labelClass}>Offer Reference Number *</span><input className={inputClass} value={draft.offerReference} onChange={(e) => setField('offerReference', e.target.value)} /></label>
+                    <label><span className={labelClass}>Offer Date *</span><input type="date" className={inputClass} value={draft.offerDate} onChange={(e) => setField('offerDate', e.target.value)} /></label>
+                  </div>
+                </section>
+                <section>
+                  <h2 className="mb-3 text-xs font-semibold text-neutral-900">Candidate Details</h2>
+                  <div className="grid grid-cols-4 gap-3">
+                    <label><span className={labelClass}>Salutation *</span><select className={inputClass} value={draft.salutation} onChange={(e) => setField('salutation', e.target.value as OfferLetterDraft['salutation'])}>{['Mr.', 'Ms.', 'Mrs.', 'Dr.'].map((v) => <option key={v}>{v}</option>)}</select></label>
+                    <label className="col-span-3"><span className={labelClass}>Candidate Full Name *</span><input className={inputClass} value={draft.candidateName} onChange={(e) => updateName(e.target.value)} /></label>
+                    <label><span className={labelClass}>Relationship</span><select className={inputClass} value={draft.relationshipType} onChange={(e) => setField('relationshipType', e.target.value as OfferLetterDraft['relationshipType'])}>{['C/O', 'S/O', 'D/O'].map((v) => <option key={v}>{v}</option>)}</select></label>
+                    <label className="col-span-3"><span className={labelClass}>Parent/Guardian Name *</span><input className={inputClass} value={draft.parentName} onChange={(e) => setField('parentName', e.target.value)} /></label>
+                  </div>
+                  <div className="mt-3 grid grid-cols-2 gap-3">
+                    {([
+                      ['addressLine1', 'Address Line 1'],
+                      ['addressLine2', 'Address Line 2'],
+                      ['landmark', 'Landmark'],
+                      ['city', 'City'],
+                      ['district', 'District'],
+                      ['state', 'State'],
+                      ['pinCode', 'PIN Code'],
+                      ['country', 'Country'],
+                    ] as const).map(([key, label]) => (
+                      <label key={key}><span className={labelClass}>{label}</span><input className={inputClass} value={draft[key]} onChange={(e) => setField(key, e.target.value)} /></label>
+                    ))}
+                  </div>
+                </section>
+                <section>
+                  <h2 className="mb-3 text-xs font-semibold text-neutral-900">Employment Details</h2>
+                  <div className="grid grid-cols-2 gap-3">
+                    <label><span className={labelClass}>Designation *</span><input className={inputClass} value={draft.designation} onChange={(e) => setField('designation', e.target.value)} /></label>
+                    <label><span className={labelClass}>Joining Date *</span><input type="date" className={inputClass} value={draft.joiningDate} onChange={(e) => setField('joiningDate', e.target.value)} /></label>
+                    <label className="col-span-2"><span className={labelClass}>Work Location *</span><input className={inputClass} value={draft.workLocation} onChange={(e) => setField('workLocation', e.target.value)} /></label>
+                    <label><span className={labelClass}>Annual CTC (INR) *</span><input className={inputClass} value={draft.annualCtc || ''} onChange={(e) => setField('annualCtc', formatInputNumber(e.target.value))} /></label>
+                    <label><span className={labelClass}>Annual CTC in Words</span><input className={`${inputClass} bg-neutral-50`} readOnly value={draft.annualCtcWords || convertAmountToIndianWords(draft.annualCtc)} /></label>
+                  </div>
+                </section>
+              </div>
+            )}
+
+            {activeTab === 'Employment Terms' && (
+              <div className="space-y-5">
+                <section>
+                  <h2 className="mb-3 text-xs font-semibold">Employment Conditions</h2>
+                  <div className="grid grid-cols-2 gap-3">
+                    {[
+                      ['commencementDate', 'Date of Commencement', 'date'],
+                      ['workLocation', 'Work Location', 'text'],
+                      ['clientLocation', 'Client Location / Travel', 'text'],
+                      ['probationMonths', 'Probation Period (Months)', 'number'],
+                      ['minimumServingMonths', 'Minimum Serving Period', 'number'],
+                      ['noticeDays', 'Notice Period (Days)', 'number'],
+                      ['workStartTime', 'Working Hours - Start', 'text'],
+                      ['workEndTime', 'Working Hours - End', 'text'],
+                      ['lunchBreak', 'Lunch Break Duration', 'text'],
+                      ['workingDays', 'Working Days', 'text'],
+                      ['retirementAge', 'Retirement Age', 'number'],
+                      ['reimbursementPeriod', 'Early Resignation / Reimbursement', 'text'],
+                    ].map(([key, label, type]) => (
+                      <label key={key}>
+                        <span className={labelClass}>{label}</span>
+                        <input
+                          type={type}
+                          className={inputClass}
+                          value={(draft.employmentTerms as unknown as Record<string, string | number>)[key]}
+                          onChange={(e) => setDraft((prev) => ({
+                            ...prev,
+                            employmentTerms: {
+                              ...prev.employmentTerms,
+                              [key]: type === 'number' ? Number(e.target.value) : e.target.value,
+                            },
+                          }))}
+                        />
+                      </label>
+                    ))}
+                  </div>
+                </section>
+                <section>
+                  <div className="mb-2 flex items-center justify-between"><h2 className="text-xs font-semibold">Terms and Conditions</h2><button type="button" onClick={() => setDraft((p) => ({ ...p, clauses: [...p.clauses, 'New employment clause'] }))} className="text-xs text-blue-600 flex items-center gap-1"><Plus className="h-3 w-3" /> Add</button></div>
+                  <div className="space-y-2">
+                    {draft.clauses.map((clause, index) => (
+                      <div key={index} className="flex gap-2 rounded border border-neutral-200 p-2">
+                        <span className="pt-1 text-xs font-semibold text-neutral-500">{index + 1}.</span>
+                        <textarea className="min-h-[68px] flex-1 resize-y text-xs outline-none" value={clause} onChange={(e) => setDraft((p) => ({ ...p, clauses: p.clauses.map((c, i) => i === index ? e.target.value : c) }))} />
+                        <div className="flex flex-col gap-1">
+                          <button type="button" disabled={index === 0} onClick={() => setDraft((p) => { const next = [...p.clauses]; [next[index - 1], next[index]] = [next[index], next[index - 1]]; return { ...p, clauses: next }; })} className="text-neutral-400 hover:text-neutral-700 disabled:opacity-30"><ArrowUp className="h-3.5 w-3.5" /></button>
+                          <button type="button" disabled={index === draft.clauses.length - 1} onClick={() => setDraft((p) => { const next = [...p.clauses]; [next[index], next[index + 1]] = [next[index + 1], next[index]]; return { ...p, clauses: next }; })} className="text-neutral-400 hover:text-neutral-700 disabled:opacity-30"><ArrowDown className="h-3.5 w-3.5" /></button>
+                          <button type="button" onClick={() => setDraft((p) => ({ ...p, clauses: p.clauses.filter((_, i) => i !== index) }))} className="text-neutral-400 hover:text-red-600"><Trash2 className="h-3.5 w-3.5" /></button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+                <section>
+                  <div className="mb-2 flex items-center justify-between"><h2 className="text-xs font-semibold">Required Joining Documents</h2><button type="button" onClick={() => setDraft((p) => ({ ...p, joiningDocuments: [...p.joiningDocuments, 'New joining document'] }))} className="text-xs text-blue-600 flex items-center gap-1"><Plus className="h-3 w-3" /> Add</button></div>
+                  <div className="space-y-2">
+                    {draft.joiningDocuments.map((document, index) => (
+                      <div key={index} className="flex gap-2 rounded border border-neutral-200 p-2">
+                        <span className="pt-1 text-xs text-neutral-500">{String.fromCharCode(97 + index)})</span>
+                        <input className="flex-1 text-xs outline-none" value={document} onChange={(e) => setDraft((p) => ({ ...p, joiningDocuments: p.joiningDocuments.map((d, i) => i === index ? e.target.value : d) }))} />
+                        <div className="flex flex-col gap-1">
+                          <button type="button" disabled={index === 0} onClick={() => setDraft((p) => { const next = [...p.joiningDocuments]; [next[index - 1], next[index]] = [next[index], next[index - 1]]; return { ...p, joiningDocuments: next }; })} className="text-neutral-400 hover:text-neutral-700 disabled:opacity-30"><ArrowUp className="h-3.5 w-3.5" /></button>
+                          <button type="button" disabled={index === draft.joiningDocuments.length - 1} onClick={() => setDraft((p) => { const next = [...p.joiningDocuments]; [next[index], next[index + 1]] = [next[index + 1], next[index]]; return { ...p, joiningDocuments: next }; })} className="text-neutral-400 hover:text-neutral-700 disabled:opacity-30"><ArrowDown className="h-3.5 w-3.5" /></button>
+                          <button type="button" onClick={() => setDraft((p) => ({ ...p, joiningDocuments: p.joiningDocuments.filter((_, i) => i !== index) }))} className="text-neutral-400 hover:text-red-600"><Trash2 className="h-3.5 w-3.5" /></button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              </div>
+            )}
+
+            {activeTab === 'Compensation' && (
+              <div className="space-y-5">
+                <section>
+                  <h2 className="mb-3 text-xs font-semibold">A. Salary Components</h2>
+                  <div className="grid grid-cols-2 gap-3">
+                    {([
+                      ['basic', 'Basic + DA'],
+                      ['hra', 'House Rent Allowance'],
+                      ['specialAllowance', 'Special Allowance'],
+                      ['bonus', 'Bonus'],
+                    ] as const).map(([key, label]) => (
+                      <label key={key}><span className={labelClass}>{label}</span><input className={inputClass} value={draft[key]} onChange={(e) => setField(key, formatInputNumber(e.target.value))} /></label>
+                    ))}
+                  </div>
+                  <div className="mt-3 grid grid-cols-2 gap-3">
+                    <label><span className={labelClass}>Monthly Gross Salary</span><input readOnly className={`${inputClass} bg-neutral-50`} value={formatINR(monthlyGross)} /></label>
+                    <label><span className={labelClass}>Annual Gross Salary</span><input readOnly className={`${inputClass} bg-neutral-50`} value={formatINR(annualGross)} /></label>
+                  </div>
+                </section>
+                <section>
+                  <h2 className="mb-3 text-xs font-semibold">B. Company&apos;s Contribution</h2>
+                  <div className="grid grid-cols-2 gap-3">
+                    {([
+                      ['pf', 'Provident Fund (PF)'],
+                      ['esi', 'Employee State Insurance'],
+                      ['gratuity', 'Gratuity'],
+                      ['mediclaim', 'Mediclaim Insurance'],
+                    ] as const).map(([key, label]) => (
+                      <label key={key}><span className={labelClass}>{label}</span><input className={inputClass} value={draft[key]} onChange={(e) => setField(key, formatInputNumber(e.target.value))} /></label>
+                    ))}
+                  </div>
+                  <div className="mt-3 grid grid-cols-2 gap-3">
+                    <label><span className={labelClass}>Monthly Company Contribution</span><input readOnly className={`${inputClass} bg-neutral-50`} value={formatINR(monthlyContribution)} /></label>
+                    <label><span className={labelClass}>Annual Company Contribution</span><input readOnly className={`${inputClass} bg-neutral-50`} value={formatINR(annualContribution)} /></label>
+                    <label><span className={labelClass}>Monthly CTC</span><input readOnly className={`${inputClass} bg-neutral-50`} value={formatINR(monthlyCtc)} /></label>
+                    <label><span className={labelClass}>Annual CTC</span><input readOnly className={`${inputClass} bg-neutral-50`} value={formatINR(annualCtc)} /></label>
+                    <label className="col-span-2"><span className={labelClass}>Annual CTC in Words</span><input readOnly className={`${inputClass} bg-neutral-50`} value={annualCtcWords} /></label>
+                  </div>
+                </section>
+              </div>
+            )}
+
+            {activeTab === 'Company & Signatory' && (
+              <div className="space-y-5">
+                <section>
+                  <h2 className="mb-3 text-xs font-semibold">Company Details</h2>
+                  <div className="grid grid-cols-2 gap-3">
+                    {([
+                      ['legalName', 'Company Legal Name'],
+                      ['address', 'Company Address'],
+                      ['city', 'City'],
+                      ['state', 'State'],
+                      ['pinCode', 'PIN Code'],
+                      ['telephone', 'Telephone Number'],
+                      ['cin', 'CIN'],
+                      ['hrEmail', 'HR Support Email'],
+                    ] as const).map(([key, label]) => (
+                      <label key={key} className={key === 'address' ? 'col-span-2' : ''}>
+                        <span className={labelClass}>{label}</span>
+                        <input className={inputClass} value={draft.company[key]} onChange={(e) => setDraft((p) => ({ ...p, company: { ...p.company, [key]: e.target.value } }))} />
+                      </label>
+                    ))}
+                  </div>
+                </section>
+                <section>
+                  <h2 className="mb-3 text-xs font-semibold">Authorized Signatory</h2>
+                  <div className="grid grid-cols-2 gap-3">
+                    <label><span className={labelClass}>Authorized Signatory Name *</span><input className={inputClass} value={draft.company.signatoryName} onChange={(e) => setDraft((p) => ({ ...p, company: { ...p.company, signatoryName: e.target.value } }))} /></label>
+                    <label><span className={labelClass}>Signatory Designation *</span><input className={inputClass} value={draft.company.signatoryDesignation} onChange={(e) => setDraft((p) => ({ ...p, company: { ...p.company, signatoryDesignation: e.target.value } }))} /></label>
+                  </div>
+                </section>
+              </div>
+            )}
           </div>
-        </div>
+        </aside>
+
+        <section className="w-[60%] min-w-0 bg-neutral-100 flex flex-col">
+          <div className="h-11 shrink-0 border-b border-neutral-200 bg-white flex items-center px-3 gap-1">
+            <button type="button" onClick={() => runFormat('undo')} className="toolbar-btn" title="Undo"><Undo2 className="h-4 w-4" /></button>
+            <button type="button" onClick={() => runFormat('redo')} className="toolbar-btn" title="Redo"><Redo2 className="h-4 w-4" /></button>
+            <select className="toolbar-select w-[100px]" onChange={(e) => runFormat('fontName', e.target.value)} defaultValue="Arial"><option>Arial</option><option>Georgia</option><option>Times New Roman</option></select>
+            <select className="toolbar-select w-[58px]" onChange={(e) => runFormat('fontSize', e.target.value)} defaultValue="3"><option value="2">10</option><option value="3">12</option><option value="4">14</option><option value="5">16</option></select>
+            <select className="toolbar-select w-[92px]" onChange={(e) => runFormat('formatBlock', e.target.value)} defaultValue="p"><option value="p">Paragraph</option><option value="h1">Heading</option><option value="h2">Subheading</option></select>
+            <button type="button" onClick={() => runFormat('bold')} className="toolbar-btn"><Bold className="h-4 w-4" /></button>
+            <button type="button" onClick={() => runFormat('italic')} className="toolbar-btn"><Italic className="h-4 w-4" /></button>
+            <button type="button" onClick={() => runFormat('underline')} className="toolbar-btn"><Underline className="h-4 w-4" /></button>
+            <input type="color" className="h-7 w-7 border-0 bg-transparent" onChange={(e) => runFormat('foreColor', e.target.value)} title="Text color" />
+            <button type="button" onClick={() => runFormat('justifyLeft')} className="toolbar-btn">L</button>
+            <button type="button" onClick={() => runFormat('justifyCenter')} className="toolbar-btn">C</button>
+            <button type="button" onClick={() => runFormat('justifyRight')} className="toolbar-btn">R</button>
+            <button type="button" onClick={() => runFormat('insertUnorderedList')} className="toolbar-btn"><List className="h-4 w-4" /></button>
+            <button type="button" onClick={() => runFormat('insertOrderedList')} className="toolbar-btn"><ListOrdered className="h-4 w-4" /></button>
+            <button type="button" onClick={() => runFormat('insertHTML', '<table><tbody><tr><td>Header</td><td>Value</td></tr></tbody></table>')} className="toolbar-btn"><Table2 className="h-4 w-4" /></button>
+            <button type="button" onClick={() => { const url = window.prompt('Link URL'); if (url) runFormat('createLink', url); }} className="toolbar-btn"><Link className="h-4 w-4" /></button>
+            <button type="button" onClick={() => setZoom((z) => Math.max(50, z - 10))} className="toolbar-btn"><ZoomOut className="h-4 w-4" /></button>
+            <span className="text-xs text-neutral-600">{zoom}%</span>
+            <button type="button" onClick={() => setZoom((z) => Math.min(120, z + 10))} className="toolbar-btn"><ZoomIn className="h-4 w-4" /></button>
+          </div>
+
+          <div className="flex-1 overflow-auto px-6 py-4">
+            <div ref={documentRef} className="mx-auto origin-top" style={{ width: `${210 * zoom / 72}px` }}>
+              {[1, 2, 3, 4].map((pageNumber) => (
+                <article
+                  key={pageNumber}
+                  className={`a4-page ${page === pageNumber ? '' : 'hidden'}`}
+                  style={{ minHeight: `${297 * zoom / 72}px`, transform: `scale(${zoom / 72})`, transformOrigin: 'top center', marginBottom: `${-(297 * (1 - zoom / 72))}px` }}
+                >
+                  {pageNumber === 1 && (
+                    <div className="offer-document" contentEditable suppressContentEditableWarning>
+                      <div className="letter-head"><div className="logo-lockup"><b>if<span>c</span>cus</b><small>systec</small></div><div className="letter-meta"><b>{draft.company.legalName}</b><span>{draft.offerReference} / {formatDate(draft.offerDate)}</span></div></div>
+                      <p><b>{draft.relationshipType}: <Editable field="candidateName">{draft.candidateName}</Editable></b></p>
+                      <p>{draft.addressLine1}<br />{draft.addressLine2}<br />{draft.city}, {draft.state} - {draft.pinCode}</p>
+                      <p><b>Subject: Offer of Employment for the position of <Editable field="designation">{draft.designation}</Editable></b></p>
+                      <p>Dear <Editable field="candidateName">{draft.salutation} {draft.candidateName}</Editable>,</p>
+                      <p>We are pleased to confirm your selection and offer you the position of <Editable field="designation">{draft.designation}</Editable> at {draft.company.legalName} at an Annual CTC of <b>{formatINR(annualCtc)} ({annualCtcWords})</b>.</p>
+                      <ol className="offer-list">
+                        <li>In response to your interview, we are pleased to offer you employment.</li>
+                        <li>Your annual Cost to Company is <b>{formatINR(annualCtc)}</b>.</li>
+                        <li>You are required to join on <Editable field="joiningDate">{formatDate(draft.joiningDate)}</Editable> at <Editable field="workLocation">{draft.workLocation}</Editable>.</li>
+                        <li>Please sign and return this offer letter as a formal acceptance.</li>
+                        <li>Please submit the required joining documents on or before your joining date.</li>
+                      </ol>
+                      <p><b>Required Joining Documents</b></p>
+                      <table className="document-table"><tbody>{draft.joiningDocuments.map((doc, i) => (
+                        <tr key={i}>
+                          <td style={{ width: '8%' }}>{String.fromCharCode(97 + i)})</td>
+                          <td
+                            contentEditable
+                            suppressContentEditableWarning
+                            onInput={(event) => setDraft((p) => ({
+                              ...p,
+                              joiningDocuments: p.joiningDocuments.map((item, index) => index === i ? event.currentTarget.textContent || '' : item),
+                            }))}
+                          >{doc}</td>
+                        </tr>
+                      ))}</tbody></table>
+                      <div className="signature-row"><div><b>For {draft.company.legalName}</b><br /><br /><b>{draft.company.signatoryName}</b><br />{draft.company.signatoryDesignation}</div><div><b>Candidate Acceptance</b><br /><br />Signature: __________________<br />Date: __________________</div></div>
+                    </div>
+                  )}
+                  {pageNumber === 2 && (
+                    <div className="offer-document" contentEditable suppressContentEditableWarning>
+                      <div className="letter-head"><div className="logo-lockup"><b>if<span>c</span>cus</b><small>systec</small></div><div className="letter-meta"><b>Original Offer Letter</b><span>{draft.offerReference}</span></div></div>
+                      <h2>Employment Terms &amp; Conditions</h2>
+                      <p>Designation: <b><Editable field="designation">{draft.designation}</Editable></b></p>
+                      <p>Date of Joining: <Editable field="joiningDate">{formatDate(draft.joiningDate)}</Editable><br />Work Location: <Editable field="workLocation">{draft.workLocation}</Editable></p>
+                      <ol className="clause-list">{draft.clauses.map((clause, i) => (
+                        <li
+                          key={i}
+                          contentEditable
+                          suppressContentEditableWarning
+                          onInput={(event) => setDraft((p) => ({
+                            ...p,
+                            clauses: p.clauses.map((item, index) => index === i ? event.currentTarget.textContent || '' : item),
+                          }))}
+                        >{clause}</li>
+                      ))}</ol>
+                      <p>Probation: {draft.employmentTerms.probationMonths} months &nbsp;|&nbsp; Notice Period: {draft.employmentTerms.noticeDays} days &nbsp;|&nbsp; Working Hours: {draft.employmentTerms.workStartTime} to {draft.employmentTerms.workEndTime}</p>
+                    </div>
+                  )}
+                  {pageNumber === 3 && (
+                    <div className="offer-document" contentEditable suppressContentEditableWarning>
+                      <div className="letter-head"><div className="logo-lockup"><b>if<span>c</span>cus</b><small>systec</small></div><div className="letter-meta"><b>Annexure A</b><span>Remuneration &amp; Allowance Details</span></div></div>
+                      <h2>Annexure A</h2>
+                      <table className="document-table"><tbody>
+                        <tr><td>Annual Basic Salary</td><td>{formatINR(draft.basic * 12)}</td></tr>
+                        <tr><td>Annual House Rent Allowance</td><td>{formatINR(draft.hra * 12)}</td></tr>
+                        <tr><td>Annual Special Allowance / Bonus</td><td>{formatINR((draft.specialAllowance + draft.bonus) * 12)}</td></tr>
+                        <tr><td>Annual Fixed Pay</td><td>{formatINR(annualGross)}</td></tr>
+                      </tbody></table>
+                      <p>Benefits and flexi basket elections are governed by current Company policy. Telecom allowance, meal and fuel coupons (Sodexo), learning development allowance, gift voucher and children education and hostel allowance will be administered through the applicable benefit process.</p>
+                      <p><b>Annual CTC:</b> {formatINR(annualCtc)} ({annualCtcWords})</p>
+                      <p>For benefit elections and payroll queries, contact {draft.company.hrEmail}.</p>
+                    </div>
+                  )}
+                  {pageNumber === 4 && (
+                    <div className="offer-document" contentEditable suppressContentEditableWarning>
+                      <div className="letter-head"><div className="logo-lockup"><b>if<span>c</span>cus</b><small>systec</small></div><div className="letter-meta"><b>Cost To Company Details</b><span>{draft.offerReference}</span></div></div>
+                      <h2>CTC Details</h2>
+                      <table className="document-table"><thead><tr><th>Salary Components</th><th>Monthly</th><th>Annual</th></tr></thead><tbody>
+                        <tr><td>Basic + DA</td><td>{formatINR(draft.basic)}</td><td>{formatINR(draft.basic * 12)}</td></tr>
+                        <tr><td>House Rent Allowance</td><td>{formatINR(draft.hra)}</td><td>{formatINR(draft.hra * 12)}</td></tr>
+                        <tr><td>Special Allowance</td><td>{formatINR(draft.specialAllowance)}</td><td>{formatINR(draft.specialAllowance * 12)}</td></tr>
+                        <tr><td>Bonus</td><td>{formatINR(draft.bonus)}</td><td>{formatINR(draft.bonus * 12)}</td></tr>
+                        <tr className="total-row"><td>Monthly / Annual Gross</td><td>{formatINR(monthlyGross)}</td><td>{formatINR(annualGross)}</td></tr>
+                        <tr><td>Provident Fund</td><td>{formatINR(draft.pf)}</td><td>{formatINR(draft.pf * 12)}</td></tr>
+                        <tr><td>ESI</td><td>{formatINR(draft.esi)}</td><td>{formatINR(draft.esi * 12)}</td></tr>
+                        <tr><td>Gratuity</td><td>{formatINR(draft.gratuity)}</td><td>{formatINR(draft.gratuity * 12)}</td></tr>
+                        <tr><td>Mediclaim</td><td>{formatINR(draft.mediclaim)}</td><td>{formatINR(draft.mediclaim * 12)}</td></tr>
+                        <tr className="total-row"><td>Company Contribution</td><td>{formatINR(monthlyContribution)}</td><td>{formatINR(annualContribution)}</td></tr>
+                        <tr className="total-row"><td>Total CTC</td><td>{formatINR(monthlyCtc)}</td><td>{formatINR(annualCtc)}</td></tr>
+                      </tbody></table>
+                      <p><b>Annual CTC in Words:</b> {annualCtcWords}</p>
+                      <p>Gratuity is payable subject to applicable law. Bonus payments are subject to Company policy and performance eligibility.</p>
+                      <p>Income tax declarations must be submitted through the payroll process within the prescribed timeline.</p>
+                      <div className="signature-row"><div><b>For {draft.company.legalName}</b><br /><br /><b>{draft.company.signatoryName}</b><br />{draft.company.signatoryDesignation}</div><div><b>Candidate Acceptance</b><br /><br />Signature: __________________<br />Date: __________________</div></div>
+                    </div>
+                  )}
+                </article>
+              ))}
+            </div>
+          </div>
+
+          <div className="h-12 shrink-0 border-t border-neutral-200 bg-white flex items-center justify-center gap-3">
+            <button type="button" onClick={() => setPage((p) => Math.max(1, p - 1))} disabled={page === 1} className="page-btn"><ChevronLeft className="h-4 w-4" /></button>
+            <span className="text-xs text-neutral-700">Page {page} of 4</span>
+            <button type="button" onClick={() => setPage((p) => Math.min(4, p + 1))} disabled={page === 4} className="page-btn"><ChevronRight className="h-4 w-4" /></button>
+          </div>
+        </section>
       </div>
     </div>
   );
