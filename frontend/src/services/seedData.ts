@@ -411,10 +411,11 @@ export function createSeedState(): HRMSState {
     const docsSent =
       joiningStatus === 'Awaiting Documents' ||
       joiningStatus === 'Employment Letter' ||
+      joiningStatus === 'Joined' ||
       joiningStatus === 'Awaiting Joining';
     const docsReceived =
-      joiningStatus === 'Employment Letter' || joiningStatus === 'Awaiting Joining';
-    const elSent = joiningStatus === 'Awaiting Joining';
+      joiningStatus === 'Employment Letter' || joiningStatus === 'Joined' || joiningStatus === 'Awaiting Joining';
+    const elSent = joiningStatus === 'Employment Letter';
 
     const jc: JoiningCandidate = {
       ...base,
@@ -422,6 +423,10 @@ export function createSeedState(): HRMSState {
       joiningStatus,
       actualJoiningDate: doj,
       acceptedAt: hoursAgo(96),
+      joiningConfirmedAt:
+        joiningStatus === 'Joined' || joiningStatus === 'Employment Letter'
+          ? hoursAgo(12)
+          : undefined,
       documentsToken: `doc-${cid.toLowerCase()}`,
       documentsEmailSentAt: docsSent ? hoursAgo(70) : undefined,
       documentsReceivedAt: docsReceived ? hoursAgo(36) : undefined,

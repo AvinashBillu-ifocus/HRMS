@@ -8,6 +8,7 @@ import type {
   EmployeeDocument,
   HRMSState,
   JoiningCandidate,
+  JoiningWorkflowStatus,
   MasterEmployee,
   OfferLetterDraft,
   OfferedCandidate,
@@ -86,9 +87,10 @@ interface HRMSContextValue {
   sendJoiningReminder: (id: string, subject: string, body: string) => { success: boolean; error?: string };
   sendDocumentsRequestEmail: (id: string, subject: string, body: string, selectedDocIds?: string[]) => { success: boolean; error?: string };
   confirmDocumentsReceived: (id: string, verifiedDocIds: string[]) => { success: boolean; error?: string };
+  mapCandidateClientPo: (id: string, clientName: string, poNumber: string) => { success: boolean; error?: string };
   generateEmploymentLetter: (id: string) => { success: boolean; error?: string };
   sendEmploymentLetter: (id: string) => { success: boolean; error?: string };
-  markCandidateJoined: (id: string) => { success: boolean; employeeId?: string; error?: string };
+  markCandidateJoined: (id: string, actualJoiningDate?: string) => { success: boolean; employeeId?: string; error?: string };
   updateMasterEmployee: (id: string, patch: Partial<MasterEmployee>) => void;
   uploadMasterEmployeeDocument: (empId: string, name: string, type: string) => void;
   sendEmployeeReminder: (empId: string, subject: string, body: string) => { success: boolean; error?: string };
@@ -154,9 +156,101 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [],
   );
 
+  const persistJoiningStatus = useCallback(
+    (candidateId: string, status: JoiningWorkflowStatus, clientName = '', poNumber = '') => {
+      void fetch('/api/joining/status', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ candidateId, status, clientName, poNumber }),
+      }).catch(() => {
+        pushToast('error', 'Backend Persistence Failed', `Could not persist ${status} for ${candidateId}.`);
+      });
+    },
+    [pushToast],
+  );
+
   useEffect(() => {
     saveHRMSState(state);
   }, [state]);
+
+  useEffect(() => {
+    setState((prev) => {
+      let changed = false;
+      const joiningCandidates = prev.joiningCandidates.map((candidate) => {
+        let normalizedStatus: JoiningWorkflowStatus;
+        if (
+          candidate.joiningConfirmedAt &&
+          candidate.documentsReceivedAt &&
+          candidate.clientName?.trim() &&
+          candidate.poNumber?.trim()
+        ) {
+          normalizedStatus = 'Joined';
+        } else if (
+          candidate.documentsReceivedAt &&
+          candidate.clientName?.trim() &&
+          candidate.poNumber?.trim()
+        ) {
+          normalizedStatus = 'Awaiting Joining';
+        } else if (candidate.documentsReceivedAt) {
+          normalizedStatus = 'Map Client & PO';
+        } else if (candidate.documentsEmailSentAt) {
+          normalizedStatus = 'Awaiting Documents';
+        } else {
+          normalizedStatus = 'Email for Documents';
+        }
+
+        if (candidate.joiningStatus === normalizedStatus) return candidate;
+        changed = true;
+        return {
+          ...candidate,
+          joiningStatus: normalizedStatus,
+          history: [
+            ...(candidate.history || []),
+            createHistoryEntry(
+              'Workflow status normalized',
+              `Status set to ${normalizedStatus} based on completed operations.`,
+              new Date().toISOString(),
+            ),
+          ],
+          updatedAt: new Date().toISOString(),
+        };
+      });
+      return changed ? { ...prev, joiningCandidates } : prev;
+    });
+  }, []);
+
+  useEffect(() => {
+    void fetch('/api/joining/status')
+      .then((response) => response.ok ? response.json() : [])
+      .then((records: Array<{ candidateId?: string; status?: JoiningWorkflowStatus; clientName?: string; poNumber?: string }>) => {
+        if (!Array.isArray(records) || records.length === 0) return;
+        setState((prev) => ({
+          ...prev,
+          joiningCandidates: prev.joiningCandidates.map((candidate) => {
+            const record = records.find((item) => item.candidateId === candidate.candidateId);
+            if (!record) return candidate;
+            let actualStatus: JoiningWorkflowStatus = 'Email for Documents';
+            if (candidate.joiningConfirmedAt && candidate.documentsReceivedAt && (record.clientName || candidate.clientName) && (record.poNumber || candidate.poNumber)) {
+              actualStatus = 'Joined';
+            } else if (candidate.documentsReceivedAt && (record.clientName || candidate.clientName) && (record.poNumber || candidate.poNumber)) {
+              actualStatus = 'Awaiting Joining';
+            } else if (candidate.documentsReceivedAt) {
+              actualStatus = 'Map Client & PO';
+            } else if (candidate.documentsEmailSentAt) {
+              actualStatus = 'Awaiting Documents';
+            }
+            return {
+              ...candidate,
+              joiningStatus: actualStatus,
+              clientName: record.clientName || candidate.clientName,
+              poNumber: record.poNumber || candidate.poNumber,
+              updatedAt: new Date().toISOString(),
+            };
+          }),
+        }));
+      })
+      .catch(() => undefined);
+  }, []);
 
   // 24-hour simulated reminder check on load and every 30s while open
   const checkPendingReminders = useCallback(() => {
@@ -347,15 +441,34 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const nameParts = draft.candidateName.trim().split(/\s+/);
       const firstName = nameParts.shift() || '';
       const lastName = nameParts.join(' ') || firstName;
-      const renderedText = draft.renderedHtml.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+      const cleanedRenderedHtml = draft.renderedHtml.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+      const renderedText =
+        cleanedRenderedHtml && !/^https?:|^data:|^blob:/i.test(cleanedRenderedHtml)
+          ? cleanedRenderedHtml
+          : populateOfferTemplate({
+            ...candidate,
+            salutation: draft.salutation,
+            firstName,
+            lastName,
+            fatherName: draft.parentName,
+            addressLine1: draft.addressLine1,
+            addressLine2: draft.addressLine2,
+            city: draft.city,
+            state: draft.state,
+            pinCode: draft.pinCode,
+            designation: draft.designation,
+            annualCtc: draft.annualCtc,
+            annualCtcWords: draft.annualCtcWords,
+            dateOfJoining: draft.joiningDate,
+            offerLetterDate: draft.offerDate,
+            offerNumber: draft.offerReference,
+          });
       const nowIso = new Date().toISOString();
-      const preservingSentVersion = Boolean(candidate.offerSentAt && candidate.generatedOffer);
 
       setState((prev) => ({
         ...prev,
         offeredCandidates: prev.offeredCandidates.map((c) => {
           if (c.id !== id) return c;
-          const preservingSentVersion = Boolean(c.offerSentAt && c.generatedOffer);
           return {
             ...c,
             salutation: draft.salutation,
@@ -374,27 +487,23 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
             offerLetterDate: draft.offerDate,
             offerNumber: draft.offerReference,
             offerDraft: draft,
-            status: preservingSentVersion ? c.status : 'Send',
-            generatedOffer: preservingSentVersion
-              ? c.generatedOffer
-              : {
-                offerNumber: draft.offerReference,
-                generatedAt: nowIso,
-                renderedHtml: draft.renderedHtml,
-                renderedText,
-                fileName: `Offer_Letter_${c.candidateId}_${firstName}_${lastName}.pdf`.replace(/\s+/g, '_'),
-              },
+            status: c.status === 'Awaiting Response' ? c.status : 'Send',
+            generatedOffer: {
+              offerNumber: draft.offerReference,
+              generatedAt: nowIso,
+              renderedHtml: draft.renderedHtml,
+              renderedText,
+              fileName: `Offer_Letter_${c.candidateId}_${firstName}_${lastName}.pdf`.replace(/\s+/g, '_'),
+            },
             updatedAt: nowIso,
           };
         }),
       }));
 
       pushToast(
-        preservingSentVersion ? 'info' : 'success',
-        preservingSentVersion ? 'Draft Saved' : 'Offer Letter Generated',
-        preservingSentVersion
-          ? 'This draft was saved without replacing the already-sent offer.'
-          : 'The latest offer letter draft was generated and saved.',
+        'success',
+        'Offer Letter Generated',
+        'The latest offer letter draft was generated and saved.',
       );
       return { success: true };
     },
@@ -734,8 +843,8 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
             generatedEmploymentLetter: shouldInvalidate ? null : jc.generatedEmploymentLetter,
             employmentLetterSentAt: shouldInvalidate ? undefined : jc.employmentLetterSentAt,
             joiningStatus:
-              shouldInvalidate && jc.joiningStatus === 'Awaiting Joining'
-                ? 'Employment Letter'
+              shouldInvalidate && (jc.joiningStatus === 'Awaiting Joining' || jc.joiningStatus === 'Joined')
+                ? 'Joined'
                 : jc.joiningStatus,
             history: dojChanged
               ? [
@@ -997,10 +1106,6 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
               ? { ...d, verified: true, status: 'Verified' as const, correctionReason: undefined }
               : d,
           );
-          const mandatoryDocs = updatedChecks.filter((d) => d.mandatory !== false);
-          const allMandatoryVerified =
-            mandatoryDocs.length > 0 && mandatoryDocs.every((d) => d.status === 'Verified' || d.verified);
-
           const nextHistory = [
             ...(jc.history || []),
             createHistoryEntry(
@@ -1010,25 +1115,9 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
             ),
           ];
 
-          if (allMandatoryVerified && !jc.documentsReceivedAt) {
-            nextHistory.push(
-              createHistoryEntry(
-                'Documents received',
-                'All mandatory joining documents verified. Employment Letter stage unlocked.',
-                nowIso,
-              ),
-            );
-          }
-
           return {
             ...jc,
             documentChecks: updatedChecks,
-            documentsReceivedAt: allMandatoryVerified ? jc.documentsReceivedAt || nowIso : jc.documentsReceivedAt,
-            joiningStatus:
-              allMandatoryVerified &&
-              (jc.joiningStatus === 'Email for Documents' || jc.joiningStatus === 'Awaiting Documents')
-                ? 'Employment Letter'
-                : jc.joiningStatus,
             history: nextHistory,
             updatedAt: nowIso,
           };
@@ -1060,8 +1149,7 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 : d,
             ),
             documentsReceivedAt: undefined,
-            joiningStatus:
-              jc.joiningStatus === 'Employment Letter' ? 'Awaiting Documents' : jc.joiningStatus,
+            joiningStatus: 'Awaiting Documents',
             history: [
               ...(jc.history || []),
               createHistoryEntry(
@@ -1175,9 +1263,10 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         'Simulated Document Request Sent',
         `Sent to ${candidate.email} with NDA and required forms. Status set to Awaiting Documents.`,
       );
+      persistJoiningStatus(candidate.candidateId, 'Awaiting Documents');
       return { success: true };
     },
-    [state.joiningCandidates, pushToast],
+    [state.joiningCandidates, persistJoiningStatus, pushToast],
   );
 
   const confirmDocumentsReceived = useCallback(
@@ -1198,7 +1287,7 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
           jc.id === id
             ? {
               ...jc,
-              joiningStatus: 'Employment Letter',
+              joiningStatus: 'Map Client & PO',
               documentsReceivedAt: nowIso,
               documentChecks: jc.documentChecks.map((d) => ({
                 ...d,
@@ -1221,11 +1310,72 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       pushToast(
         'success',
         'Documents Confirmed',
-        `Required documents verified for ${getFullName(candidate)}. Employment Letter step is now enabled.`,
+        `Required documents verified for ${getFullName(candidate)}. Map Client & PO is now enabled.`,
       );
+      persistJoiningStatus(candidate.candidateId, 'Map Client & PO');
       return { success: true };
     },
-    [state.joiningCandidates, pushToast],
+    [state.joiningCandidates, persistJoiningStatus, pushToast],
+  );
+
+  const mapCandidateClientPo = useCallback(
+    (id: string, clientName: string, poNumber: string): { success: boolean; error?: string } => {
+      const candidate = state.joiningCandidates.find((jc) => jc.id === id);
+      if (!candidate) return { success: false, error: 'Candidate not found.' };
+      if (!candidate.documentsReceivedAt) {
+        return { success: false, error: 'Confirm documents received before mapping Client and PO.' };
+      }
+
+      const client = state.clients.find(
+        (item) => item.clientName.trim().toLowerCase() === clientName.trim().toLowerCase(),
+      );
+      if (!client) return { success: false, error: 'Select an existing client.' };
+      const purchaseOrder = state.purchaseOrders.find(
+        (item) =>
+          item.poNumber.trim().toLowerCase() === poNumber.trim().toLowerCase() &&
+          (
+            item.clientId === client.id ||
+            item.clientName.trim().toLowerCase() === client.clientName.trim().toLowerCase()
+          ),
+      );
+      if (!purchaseOrder) {
+        return { success: false, error: 'Select a PO belonging to the selected client.' };
+      }
+
+      const nowIso = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        joiningCandidates: prev.joiningCandidates.map((jc) =>
+          jc.id === id
+            ? {
+              ...jc,
+              joiningStatus: 'Awaiting Joining',
+              clientId: client.id,
+              clientName: client.clientName,
+              poId: purchaseOrder.id,
+              poNumber: purchaseOrder.poNumber,
+              history: [
+                ...(jc.history || []),
+                createHistoryEntry(
+                  'Client and PO mapped',
+                  `${client.clientName} — ${purchaseOrder.poNumber}`,
+                  nowIso,
+                ),
+              ],
+              updatedAt: nowIso,
+            }
+            : jc,
+        ),
+      }));
+      pushToast(
+        'success',
+        'Client and PO Mapped',
+        `${candidate.candidateId} mapped to ${client.clientName} — ${purchaseOrder.poNumber}.`,
+      );
+      persistJoiningStatus(candidate.candidateId, 'Awaiting Joining', client.clientName, purchaseOrder.poNumber);
+      return { success: true };
+    },
+    [state.joiningCandidates, state.clients, state.purchaseOrders, persistJoiningStatus, pushToast],
   );
 
   const generateEmploymentLetter = useCallback(
@@ -1242,6 +1392,18 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return {
           success: false,
           error: 'Please enter a valid confirmed DOJ before generating the employment letter.',
+        };
+      }
+      if (!candidate.joiningConfirmedAt) {
+        return {
+          success: false,
+          error: 'Confirm the candidate joined before generating the employment mail.',
+        };
+      }
+      if (candidate.joiningStatus !== 'Joined') {
+        return {
+          success: false,
+          error: 'The candidate must be confirmed as Joined before generating the employment mail.',
         };
       }
 
@@ -1298,6 +1460,12 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (!candidate.actualJoiningDate?.trim()) {
         return { success: false, error: 'A valid confirmed DOJ is required before sending.' };
       }
+      if (!candidate.joiningConfirmedAt) {
+        return { success: false, error: 'Confirm the candidate joined before sending the employment mail.' };
+      }
+      if (candidate.joiningStatus !== 'Joined') {
+        return { success: false, error: 'The candidate must be confirmed as Joined before sending the employment mail.' };
+      }
       if (!candidate.generatedEmploymentLetter) {
         return { success: false, error: 'Please generate the employment letter before sending.' };
       }
@@ -1321,82 +1489,32 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         attachments: [candidate.generatedEmploymentLetter.fileName],
       };
 
-      setState((prev) => ({
-        ...prev,
-        joiningCandidates: prev.joiningCandidates.map((jc) =>
-          jc.id === id
-            ? {
-              ...jc,
-              joiningStatus: 'Awaiting Joining',
-              employmentLetterSentAt: nowIso,
-              history: [
-                ...(jc.history || []),
-                createHistoryEntry(
-                  'Employment letter sent',
-                  `Sent to ${jc.email} with confirmed DOJ ${jc.actualJoiningDate}.`,
-                  nowIso,
-                ),
-              ],
-              updatedAt: nowIso,
-            }
-            : jc,
-        ),
-        emailLogs: [log, ...prev.emailLogs],
-      }));
-
-      pushToast(
-        'success',
-        'Simulated Employment Letter Sent',
-        `Sent to ${candidate.email} with ${candidate.generatedEmploymentLetter.fileName}. Status set to Awaiting Joining.`,
-      );
-      return { success: true };
-    },
-    [state.joiningCandidates, pushToast],
-  );
-
-  const markCandidateJoined = useCallback(
-    (id: string): { success: boolean; employeeId?: string; error?: string } => {
-      const candidate = state.joiningCandidates.find((jc) => jc.id === id);
-      if (!candidate) return { success: false, error: 'Candidate not found.' };
-      if (!candidate.documentsReceivedAt) {
-        return { success: false, error: 'Documents must be confirmed before marking Joined.' };
-      }
-      if (!candidate.employmentLetterSentAt || !candidate.generatedEmploymentLetter) {
-        return {
-          success: false,
-          error: 'Employment letter must be generated and sent before marking Joined.',
-        };
-      }
-
-      const existingEmp = state.masterEmployees.find(
-        (e) =>
-          (candidate.candidateId && e.candidateId === candidate.candidateId) ||
-          e.email.toLowerCase() === candidate.email.toLowerCase(),
+      const existingEmployee = state.masterEmployees.find(
+        (employee) =>
+          (candidate.candidateId && employee.candidateId === candidate.candidateId) ||
+          employee.email.toLowerCase() === candidate.email.toLowerCase(),
       );
 
-      if (existingEmp) {
+      if (existingEmployee) {
         setState((prev) => ({
           ...prev,
           joiningCandidates: prev.joiningCandidates.filter((jc) => jc.id !== id),
+          emailLogs: [log, ...prev.emailLogs],
         }));
         pushToast(
           'info',
           'Already in Master Employee',
-          `${getFullName(candidate)} already exists as ${existingEmp.employeeId}. Duplicate prevented.`,
+          `${getFullName(candidate)} already exists as ${existingEmployee.employeeId}. Duplicate prevented.`,
         );
-        return { success: true, employeeId: existingEmp.employeeId };
+        persistJoiningStatus(candidate.candidateId, 'Master Employee', candidate.clientName, candidate.poNumber);
+        return { success: true };
       }
 
-      const nowIso = new Date().toISOString();
       const empId = generateEmployeeId(state.counters.employeeSeq);
       const monthlyGross = Math.round((candidate.annualCtc / 12) * 0.92);
-      const basicSalary = Math.round(monthlyGross * 0.5);
-      const hra = Math.round(monthlyGross * 0.25);
-      const specialAllowance = monthlyGross - basicSalary - hra;
-
-      const transferredDocs: EmployeeDocument[] = [];
+      const documents: EmployeeDocument[] = [];
       if (candidate.generatedOffer) {
-        transferredDocs.push({
+        documents.push({
           id: `edoc-off-${Date.now()}`,
           name: candidate.generatedOffer.fileName,
           type: 'Offer Letter',
@@ -1405,7 +1523,7 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         });
       }
       if (candidate.generatedEmploymentLetter) {
-        transferredDocs.push({
+        documents.push({
           id: `edoc-emp-${Date.now()}`,
           name: candidate.generatedEmploymentLetter.fileName,
           type: 'Employment Letter',
@@ -1413,21 +1531,23 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
           employmentDocument: candidate.generatedEmploymentLetter,
         });
       }
-      candidate.documentChecks
-        .filter((d) => d.verified)
-        .forEach((doc, idx) => {
-          transferredDocs.push({
-            id: `edoc-chk-${Date.now()}-${idx}`,
-            name: doc.fileName || doc.label,
-            type: 'Onboarding Document',
-            uploadedAt: doc.uploadedAt || candidate.documentsReceivedAt || nowIso,
-          });
+      candidate.documentChecks.filter((doc) => doc.verified).forEach((doc, index) => {
+        documents.push({
+          id: `edoc-${Date.now()}-${index}`,
+          name: doc.fileName || doc.label,
+          type: 'Onboarding Document',
+          uploadedAt: doc.uploadedAt || candidate.documentsReceivedAt || nowIso,
         });
+      });
 
-      const newEmployee: MasterEmployee = {
+      const employee: MasterEmployee = {
         id: `emp-${Date.now()}`,
         employeeId: empId,
         candidateId: candidate.candidateId,
+        clientId: candidate.clientId,
+        clientName: candidate.clientName,
+        poId: candidate.poId,
+        poNumber: candidate.poNumber,
         salutation: candidate.salutation,
         firstName: candidate.firstName,
         lastName: candidate.lastName,
@@ -1437,17 +1557,11 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         email: candidate.email,
         phone: candidate.phone,
         designation: candidate.designation,
-        department: candidate.designation.toLowerCase().includes('qa')
-          ? 'Quality Assurance'
-          : candidate.designation.toLowerCase().includes('hr')
-            ? 'Human Resources'
-            : candidate.designation.toLowerCase().includes('design')
-              ? 'Design'
-              : 'Engineering',
+        department: 'Engineering',
         dateOfJoining: candidate.actualJoiningDate || candidate.dateOfJoining,
         employmentStatus: 'Active',
         employmentType: 'Full-Time',
-        reportingManager: 'Ananya Rao',
+        reportingManager: 'Pending Assignment',
         workLocation: candidate.city || 'Bengaluru',
         addressLine1: candidate.addressLine1,
         addressLine2: candidate.addressLine2,
@@ -1461,17 +1575,13 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         annualCtc: candidate.annualCtc,
         annualCtcWords: candidate.annualCtcWords,
         monthlyGross,
-        basicSalary,
-        hra,
-        specialAllowance,
-        documents: transferredDocs,
+        basicSalary: Math.round(monthlyGross * 0.5),
+        hra: Math.round(monthlyGross * 0.25),
+        specialAllowance: monthlyGross - Math.round(monthlyGross * 0.5) - Math.round(monthlyGross * 0.25),
+        documents,
         history: [
           ...(candidate.history || []),
-          createHistoryEntry(
-            'Joining confirmed',
-            `Moved to Master Employee with Employee ID ${empId}.`,
-            nowIso,
-          ),
+          createHistoryEntry('Employment letter sent', `Transferred to Master Employee as ${empId}.`, nowIso),
         ],
         createdAt: nowIso,
         updatedAt: nowIso,
@@ -1480,18 +1590,68 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setState((prev) => ({
         ...prev,
         joiningCandidates: prev.joiningCandidates.filter((jc) => jc.id !== id),
-        masterEmployees: [newEmployee, ...prev.masterEmployees],
+        masterEmployees: [employee, ...prev.masterEmployees],
         counters: { ...prev.counters, employeeSeq: prev.counters.employeeSeq + 1 },
+        emailLogs: [log, ...prev.emailLogs],
+      }));
+
+      pushToast(
+        'success',
+        'Simulated Employment Letter Sent',
+        `Sent to ${candidate.email} with ${candidate.generatedEmploymentLetter.fileName}. Candidate transferred to Master Employee.`,
+      );
+      persistJoiningStatus(candidate.candidateId, 'Master Employee', candidate.clientName, candidate.poNumber);
+      return { success: true };
+    },
+    [state.joiningCandidates, state.masterEmployees, state.counters.employeeSeq, persistJoiningStatus, pushToast],
+  );
+
+  const markCandidateJoined = useCallback(
+    (id: string, actualJoiningDate?: string): { success: boolean; employeeId?: string; error?: string } => {
+      const candidate = state.joiningCandidates.find((jc) => jc.id === id);
+      if (!candidate) return { success: false, error: 'Candidate not found.' };
+      if (!candidate.documentsReceivedAt) {
+        return { success: false, error: 'Documents must be confirmed before marking Joined.' };
+      }
+      if (!candidate.clientName || !candidate.poNumber) {
+        return { success: false, error: 'Map Client and PO before marking Joined.' };
+      }
+      const confirmedDate = (actualJoiningDate || candidate.actualJoiningDate || candidate.dateOfJoining).trim();
+      if (!confirmedDate) return { success: false, error: 'Enter the actual joining date.' };
+      const today = new Date();
+      const todayIso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+      if (confirmedDate > todayIso) {
+        return { success: false, error: 'Actual joining date cannot be a future date.' };
+      }
+      const nowIso = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        joiningCandidates: prev.joiningCandidates.map((jc) =>
+          jc.id === id
+            ? {
+              ...jc,
+              joiningStatus: 'Joined',
+              actualJoiningDate: confirmedDate,
+              joiningConfirmedAt: nowIso,
+              history: [
+                ...(jc.history || []),
+                createHistoryEntry('Candidate joined', 'HR confirmed candidate joining.', nowIso),
+              ],
+              updatedAt: nowIso,
+            }
+            : jc,
+        ),
       }));
 
       pushToast(
         'success',
         'Candidate Marked Joined',
-        `${getFullName(candidate)} moved to Master Employee as ${empId} with all documents transferred.`,
+        `${getFullName(candidate)} joined the company. Employment Letter is now available.`,
       );
-      return { success: true, employeeId: empId };
+      persistJoiningStatus(candidate.candidateId, 'Joined', candidate.clientName, candidate.poNumber);
+      return { success: true };
     },
-    [state.joiningCandidates, state.masterEmployees, state.counters.employeeSeq, pushToast],
+    [state.joiningCandidates, persistJoiningStatus, pushToast],
   );
 
   const updateMasterEmployee = useCallback(
@@ -2275,6 +2435,7 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         sendJoiningReminder,
         sendDocumentsRequestEmail,
         confirmDocumentsReceived,
+        mapCandidateClientPo,
         generateEmploymentLetter,
         sendEmploymentLetter,
         markCandidateJoined,

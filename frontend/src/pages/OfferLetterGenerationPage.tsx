@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import * as pdfjsLib from 'pdfjs-dist';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -24,7 +25,9 @@ import {
 import { useHRMS } from '../context/HRMSContext';
 import type { OfferLetterDraft, OfferedCandidate } from '../types/hrms';
 import { convertAmountToIndianWords } from '../utils/numberToWords';
-import { formatDate, formatINR, getFullName } from '../utils/formatters';
+import { formatINR, getFullName } from '../utils/formatters';
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs';
 
 const DEFAULT_CLAUSES = [
   'Your date of commencement of employment shall be effective from the joining date stated in this offer and shall be based in our Bangalore office. Further you may be required to travel to any other client location for a duration depending on the assigned work.',
@@ -59,11 +62,34 @@ const DEFAULT_DOCUMENTS = [
 ];
 
 function createDraft(candidate: OfferedCandidate): OfferLetterDraft {
-  if (candidate.offerDraft) return candidate.offerDraft;
+  const sanitizeOfferReference = (value: string) => {
+    const match = value.match(/IFS\/HR\/\d{4}\/OL-\d{3}/i);
+    return match ? match[0].toUpperCase() : value.replace(/HeaderValue/gi, '').trim();
+  };
+  const applyOfficialDefaults = (saved: OfferLetterDraft): OfferLetterDraft => ({
+    ...saved,
+    offerReference: sanitizeOfferReference(saved.offerReference || candidate.offerNumber),
+    clauses: DEFAULT_CLAUSES,
+    joiningDocuments: DEFAULT_DOCUMENTS,
+    company: {
+      ...saved.company,
+      legalName: 'iFocus Systec (India) Pvt. Ltd.',
+      address: 'UDN Altius #13, 15th Cross 3rd Floor Above Federal Bank 100 ft Road, JP Nagar 6th Phase',
+      city: 'Bangalore',
+      state: 'Karnataka',
+      pinCode: '560078',
+      telephone: '080-40997109',
+      cin: 'U72900KA2007PTC042022',
+      hrEmail: 'hr@ifocussystec.com',
+      signatoryName: 'Agamya Ruben',
+      signatoryDesignation: 'HR Lead',
+    },
+  });
+  if (candidate.offerDraft) return applyOfficialDefaults(candidate.offerDraft);
   if (candidate.id && typeof localStorage !== 'undefined') {
     try {
       const saved = localStorage.getItem(`ifocus_offer_draft_${candidate.id}`);
-      if (saved) return JSON.parse(saved) as OfferLetterDraft;
+      if (saved) return applyOfficialDefaults(JSON.parse(saved) as OfferLetterDraft);
     } catch {
       // Fall back to candidate data when a draft cannot be parsed.
     }
@@ -74,7 +100,7 @@ function createDraft(candidate: OfferedCandidate): OfferLetterDraft {
   const specialAllowance = Math.max(0, Math.round(monthly - basic - hra));
   const annualCtcWords = convertAmountToIndianWords(candidate.annualCtc);
   return {
-    offerReference: candidate.offerNumber,
+    offerReference: sanitizeOfferReference(candidate.offerNumber),
     offerDate: candidate.offerLetterDate,
     salutation: candidate.salutation,
     candidateName: getFullName(candidate),
@@ -119,12 +145,12 @@ function createDraft(candidate: OfferedCandidate): OfferLetterDraft {
     joiningDocuments: DEFAULT_DOCUMENTS,
     company: {
       legalName: 'iFocus Systec (India) Pvt. Ltd.',
-      address: 'No. 413, 15th Cross 2nd Floor, 5th Main, Above Federal Bank',
-      city: 'Bengaluru',
+      address: 'UDN Altius #13, 15th Cross 3rd Floor Above Federal Bank 100 ft Road, JP Nagar 6th Phase',
+      city: 'Bangalore',
       state: 'Karnataka',
       pinCode: '560078',
       telephone: '080-40997109',
-      cin: 'U72900KA2017PTC120202',
+      cin: 'U72900KA2007PTC042022',
       hrEmail: 'hr@ifocussystec.com',
       signatoryName: 'Agamya Ruben',
       signatoryDesignation: 'HR Lead',
@@ -139,7 +165,7 @@ type TabName = 'Candidate & Offer' | 'Employment Terms' | 'Compensation' | 'Comp
 export const OfferLetterGenerationPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const { state, saveOfferDraft } = useHRMS();
+  const { state, saveOfferDraft, pushToast } = useHRMS();
   const candidate = useMemo(
     () => state.offeredCandidates.find((c) => c.id === id) ?? null,
     [state.offeredCandidates, id],
@@ -174,7 +200,11 @@ export const OfferLetterGenerationPage: React.FC = () => {
   );
   const [page, setPage] = useState(1);
   const [zoom, setZoom] = useState(72);
-  const documentRef = useRef<HTMLDivElement>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [documentEdits, setDocumentEdits] = useState<Record<string, string>>({});
+  const [previewRefresh, setPreviewRefresh] = useState(0);
+  const canvasRefs = useRef<Array<HTMLCanvasElement | null>>([]);
+  const textLayerRefs = useRef<Array<HTMLDivElement | null>>([]);
 
   useEffect(() => {
     if (id) {
@@ -191,7 +221,19 @@ export const OfferLetterGenerationPage: React.FC = () => {
   }
 
   const setField = <K extends keyof OfferLetterDraft>(key: K, value: OfferLetterDraft[K]) => {
-    setDraft((prev) => ({ ...prev, [key]: value, updatedAt: new Date().toISOString() }));
+    setDraft((prev) => {
+      if (key === 'offerReference') {
+        const match = String(value).match(/IFS\/HR\/\d{4}\/OL-\d{3}/i);
+        return {
+          ...prev,
+          offerReference: match
+            ? match[0].toUpperCase()
+            : String(value).replace(/HeaderValue/gi, '').trim(),
+          updatedAt: new Date().toISOString(),
+        };
+      }
+      return { ...prev, [key]: value, updatedAt: new Date().toISOString() };
+    });
   };
 
   const monthlyGross = draft.basic + draft.hra + draft.specialAllowance + draft.bonus;
@@ -202,21 +244,188 @@ export const OfferLetterGenerationPage: React.FC = () => {
   const annualGross = monthlyGross * 12;
   const annualContribution = monthlyContribution * 12;
 
+  useEffect(() => {
+    if (!candidate) return;
+    const timer = window.setTimeout(async () => {
+      try {
+        const finalDraft = {
+          ...draft,
+          annualCtc,
+          annualCtcWords,
+          documentEdits,
+          updatedAt: new Date().toISOString(),
+        };
+        const response = await fetch('/api/offers/preview', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ candidateId: candidate.candidateId, draft: finalDraft }),
+        });
+        const result = await response.json();
+        if (response.ok && result.success) {
+          setPreviewUrl(`${result.pdfUrl}?page=${page}&v=${Date.now()}#page=${page}`);
+        }
+      } catch {
+        setPreviewUrl(null);
+      }
+    }, 650);
+    return () => window.clearTimeout(timer);
+  }, [draft, annualCtc, annualCtcWords, candidate, page, previewRefresh]);
+
+  useEffect(() => {
+    if (!previewUrl) return;
+    let cancelled = false;
+    const pdfUrl = previewUrl.split('#')[0].split('?page=')[0];
+
+    const renderPdfPages = async () => {
+      try {
+        const loadingTask = pdfjsLib.getDocument({ url: pdfUrl });
+        const pdf = await loadingTask.promise;
+        if (cancelled) return;
+        for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
+          if (cancelled) return;
+          const pdfPage = await pdf.getPage(pageNumber);
+          const viewport = pdfPage.getViewport({ scale: zoom / 72 });
+          const canvas = canvasRefs.current[pageNumber - 1];
+          const textLayerContainer = textLayerRefs.current[pageNumber - 1];
+          if (!canvas || !textLayerContainer) continue;
+          const context = canvas.getContext('2d');
+          if (!context) continue;
+
+          const outputScale = Math.max(window.devicePixelRatio || 1, 2);
+          canvas.width = Math.floor(viewport.width * outputScale);
+          canvas.height = Math.floor(viewport.height * outputScale);
+          canvas.style.width = `${viewport.width}px`;
+          canvas.style.height = `${viewport.height}px`;
+
+          await pdfPage.render({
+            canvas,
+            canvasContext: context,
+            viewport,
+            transform: outputScale !== 1
+              ? [outputScale, 0, 0, outputScale, 0, 0]
+              : undefined,
+          }).promise;
+
+          textLayerContainer.replaceChildren();
+          textLayerContainer.style.width = `${viewport.width}px`;
+          textLayerContainer.style.height = `${viewport.height}px`;
+          textLayerContainer.classList.add('pdf-edit-mode');
+
+          const textContent = await pdfPage.getTextContent();
+          const textLayer = new pdfjsLib.TextLayer({
+            textContentSource: textContent,
+            container: textLayerContainer,
+            viewport,
+          });
+          await textLayer.render();
+
+          textLayer.textDivs.forEach((textDiv, index) => {
+            textDiv.contentEditable = 'true';
+            textDiv.spellcheck = false;
+            textDiv.classList.add('editable-pdf-text');
+            textDiv.tabIndex = 0;
+            textDiv.setAttribute('role', 'textbox');
+            textDiv.setAttribute('aria-label', 'Editable offer letter text');
+            textDiv.dataset.originalText = textLayer.textContentItemsStr[index] || textDiv.textContent || '';
+            textDiv.addEventListener('input', () => {
+              const original = textDiv.dataset.originalText || '';
+              const edited = textDiv.textContent?.trim() || '';
+              if (edited && edited !== original) {
+                setDocumentEdits((previous) => ({ ...previous, [original]: edited }));
+                if (original.includes(draft.candidateName)) setField('candidateName', edited);
+                if (original.includes(draft.designation)) setField('designation', edited);
+                if (original.includes(draft.parentName)) setField('parentName', edited);
+                if (/^IFS\/HR\/\d{4}\/OL-\d{3}$/i.test(original.trim()) || /^IFS\/HR\//i.test(original)) {
+                  setField('offerReference', edited);
+                }
+                if (original.includes(draft.company.signatoryName)) {
+                  setDraft((previous) => ({
+                    ...previous,
+                    company: { ...previous.company, signatoryName: edited },
+                  }));
+                }
+                if (original.includes(draft.company.signatoryDesignation)) {
+                  setDraft((previous) => ({
+                    ...previous,
+                    company: { ...previous.company, signatoryDesignation: edited },
+                  }));
+                }
+                if (original.includes(draft.addressLine1)) setField('addressLine1', edited);
+                if (original.includes(draft.addressLine2) && draft.addressLine2) setField('addressLine2', edited);
+                if (/^\d{1,2}\s+[A-Za-z]+\s+\d{4}$/.test(original.trim()) && /^\d{1,2}\s+[A-Za-z]+\s+\d{4}$/.test(edited.trim())) {
+                  const parsed = new Date(edited);
+                  if (!Number.isNaN(parsed.getTime())) {
+                    setDraft((previous) => ({
+                      ...previous,
+                      joiningDate: parsed.toISOString().slice(0, 10),
+                      employmentTerms: {
+                        ...previous.employmentTerms,
+                        commencementDate: parsed.toISOString().slice(0, 10),
+                      },
+                    }));
+                  }
+                }
+              } else if (edited === original) {
+                setDocumentEdits((previous) => {
+                  const next = { ...previous };
+                  delete next[original];
+                  return next;
+                });
+              }
+            });
+            textDiv.addEventListener('keydown', (event) => {
+              if (event.key === 'Enter' && !event.shiftKey) {
+                event.preventDefault();
+                textDiv.blur();
+              }
+            });
+            textDiv.addEventListener('blur', () => {
+              textDiv.style.color = 'transparent';
+              textDiv.style.background = 'transparent';
+              textDiv.style.border = '1px solid transparent';
+              textDiv.style.caretColor = 'transparent';
+              setPreviewRefresh((previous) => previous + 1);
+            });
+            textDiv.addEventListener('mousedown', () => {
+              textDiv.style.color = '#111827';
+              textDiv.style.background = 'rgba(255,255,255,0.96)';
+              textDiv.style.border = '1px solid #2563eb';
+              textDiv.style.caretColor = '#2563eb';
+              textDiv.style.zIndex = '20';
+              window.setTimeout(() => {
+                textDiv.focus();
+                const range = document.createRange();
+                range.selectNodeContents(textDiv);
+                const selection = window.getSelection();
+                selection?.removeAllRanges();
+                selection?.addRange(range);
+              }, 0);
+            });
+            textDiv.addEventListener('click', () => {
+              textDiv.focus();
+            });
+            textDiv.addEventListener('dblclick', () => {
+              textDiv.focus();
+              const range = document.createRange();
+              range.selectNodeContents(textDiv);
+              const selection = window.getSelection();
+              selection?.removeAllRanges();
+              selection?.addRange(range);
+            });
+          });
+        }
+      } catch {
+        // PDF preview remains visible; fields can still be edited in the left panel.
+      }
+    };
+
+    void renderPdfPages();
+    return () => {
+      cancelled = true;
+    };
+  }, [previewUrl, page, zoom]);
+
   const updateName = (value: string) => setField('candidateName', value);
-  const updateFieldText = (field: string, value: string) => {
-    if (field === 'candidateName') setField('candidateName', value);
-    if (field === 'designation') setField('designation', value);
-    if (field === 'offerReference') setField('offerReference', value);
-    if (field === 'offerDate') setField('offerDate', value);
-    if (field === 'joiningDate') {
-      setField('joiningDate', value);
-      setDraft((prev) => ({
-        ...prev,
-        employmentTerms: { ...prev.employmentTerms, commencementDate: value },
-      }));
-    }
-    if (field === 'workLocation') setField('workLocation', value);
-  };
 
   const formatInputNumber = (value: string) => Math.max(0, Number(value.replace(/,/g, '')) || 0);
 
@@ -224,48 +433,61 @@ export const OfferLetterGenerationPage: React.FC = () => {
     'h-8 w-full rounded border border-neutral-300 bg-white px-2.5 text-xs text-neutral-900 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100';
   const labelClass = 'mb-1 block text-xs font-medium text-neutral-700';
 
-  const handleGenerate = () => {
+  const handleGenerate = async () => {
     if (!draft.offerReference.trim() || !draft.offerDate || !draft.joiningDate) {
-      alert('Please complete the offer reference, offer date and joining date.');
+      pushToast('error', 'Missing Offer Details', 'Please complete the offer reference, offer date and joining date.');
       return;
     }
     if (!draft.company.signatoryName.trim() || !draft.company.legalName.trim()) {
-      alert('Please complete the company and authorized signatory details.');
+      pushToast('error', 'Missing Company Details', 'Please complete the company and authorized signatory details.');
       return;
     }
     if (new Date(draft.joiningDate) < new Date(draft.offerDate)) {
-      alert('Joining date cannot be earlier than the offer date.');
+      pushToast('error', 'Invalid Joining Date', 'Joining date cannot be earlier than the offer date.');
       return;
     }
-    if (draft.annualCtc !== annualCtc) {
-      alert(`Target annual CTC (${formatINR(draft.annualCtc)}) does not match the salary breakup (${formatINR(annualCtc)}).`);
-      return;
+    try {
+      const finalDraft = {
+        ...draft,
+        annualCtc,
+        annualCtcWords,
+        documentEdits,
+        renderedHtml: previewUrl || '',
+        updatedAt: new Date().toISOString(),
+      };
+      setDraft(finalDraft);
+      saveOfferDraft(candidate.id, finalDraft);
+
+      const response = await fetch('/api/offers/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          candidateId: candidate.candidateId,
+          draft: finalDraft,
+        }),
+      });
+      const result = await response.json();
+      if (!response.ok || !result.success) {
+        throw new Error(result.error || 'Unable to generate the offer letter PDF.');
+      }
+      pushToast(
+        'success',
+        'Offer Letter Generated',
+        `Offer letter generated successfully for ${candidate.firstName} ${candidate.lastName}.`,
+      );
+      navigate('/offered-candidates');
+    } catch (error) {
+      pushToast(
+        'error',
+        'Offer Letter Generation Failed',
+        error instanceof Error ? error.message : 'Unable to generate the offer letter PDF.',
+      );
     }
-    const html = documentRef.current?.innerHTML || '';
-    if (html.includes('${')) {
-      alert('Please resolve unresolved template placeholders before generating.');
-      return;
-    }
-    const finalDraft = { ...draft, annualCtc, annualCtcWords, renderedHtml: html, updatedAt: new Date().toISOString() };
-    setDraft(finalDraft);
-    saveOfferDraft(candidate.id, finalDraft);
   };
 
   const runFormat = (command: string, value?: string) => {
     document.execCommand(command, false, value);
   };
-
-  const Editable = ({ field, children }: { field: string; children: React.ReactNode }) => (
-    <span
-      contentEditable
-      suppressContentEditableWarning
-      data-field={field}
-      onInput={(event) => updateFieldText(field, event.currentTarget.textContent || '')}
-      className="cursor-text outline-none"
-    >
-      {children}
-    </span>
-  );
 
   const tabs: TabName[] = [
     'Candidate & Offer',
@@ -357,7 +579,16 @@ export const OfferLetterGenerationPage: React.FC = () => {
                   <h2 className="mb-3 text-xs font-semibold text-neutral-900">Employment Details</h2>
                   <div className="grid grid-cols-2 gap-3">
                     <label><span className={labelClass}>Designation *</span><input className={inputClass} value={draft.designation} onChange={(e) => setField('designation', e.target.value)} /></label>
-                    <label><span className={labelClass}>Joining Date *</span><input type="date" className={inputClass} value={draft.joiningDate} onChange={(e) => setField('joiningDate', e.target.value)} /></label>
+                    <label><span className={labelClass}>Expected Joining Date *</span><input type="date" className={inputClass} value={draft.joiningDate} onChange={(e) => setDraft((prev) => ({
+                      ...prev,
+                      joiningDate: e.target.value,
+                      employmentTerms: {
+                        ...prev.employmentTerms,
+                        commencementDate: e.target.value,
+                        workLocation: prev.employmentTerms.workLocation,
+                      },
+                      updatedAt: new Date().toISOString(),
+                    }))} /></label>
                     <label className="col-span-2"><span className={labelClass}>Work Location *</span><input className={inputClass} value={draft.workLocation} onChange={(e) => setField('workLocation', e.target.value)} /></label>
                     <label><span className={labelClass}>Annual CTC (INR) *</span><input className={inputClass} value={draft.annualCtc || ''} onChange={(e) => setField('annualCtc', formatInputNumber(e.target.value))} /></label>
                     <label><span className={labelClass}>Annual CTC in Words</span><input className={`${inputClass} bg-neutral-50`} readOnly value={draft.annualCtcWords || convertAmountToIndianWords(draft.annualCtc)} /></label>
@@ -372,7 +603,7 @@ export const OfferLetterGenerationPage: React.FC = () => {
                   <h2 className="mb-3 text-xs font-semibold">Employment Conditions</h2>
                   <div className="grid grid-cols-2 gap-3">
                     {[
-                      ['commencementDate', 'Date of Commencement', 'date'],
+                      ['commencementDate', 'Expected Joining Date', 'date'],
                       ['workLocation', 'Work Location', 'text'],
                       ['clientLocation', 'Client Location / Travel', 'text'],
                       ['probationMonths', 'Probation Period (Months)', 'number'],
@@ -397,6 +628,9 @@ export const OfferLetterGenerationPage: React.FC = () => {
                               ...prev.employmentTerms,
                               [key]: type === 'number' ? Number(e.target.value) : e.target.value,
                             },
+                            ...(key === 'commencementDate'
+                              ? { joiningDate: e.target.value }
+                              : {}),
                           }))}
                         />
                       </label>
@@ -538,112 +772,48 @@ export const OfferLetterGenerationPage: React.FC = () => {
           </div>
 
           <div className="flex-1 overflow-auto px-6 py-4">
-            <div ref={documentRef} className="mx-auto origin-top" style={{ width: `${210 * zoom / 72}px` }}>
-              {[1, 2, 3, 4].map((pageNumber) => (
-                <article
-                  key={pageNumber}
-                  className={`a4-page ${page === pageNumber ? '' : 'hidden'}`}
-                  style={{ minHeight: `${297 * zoom / 72}px`, transform: `scale(${zoom / 72})`, transformOrigin: 'top center', marginBottom: `${-(297 * (1 - zoom / 72))}px` }}
-                >
-                  {pageNumber === 1 && (
-                    <div className="offer-document" contentEditable suppressContentEditableWarning>
-                      <div className="letter-head"><div className="logo-lockup"><b>if<span>c</span>cus</b><small>systec</small></div><div className="letter-meta"><b>{draft.company.legalName}</b><span>{draft.offerReference} / {formatDate(draft.offerDate)}</span></div></div>
-                      <p><b>{draft.relationshipType}: <Editable field="candidateName">{draft.candidateName}</Editable></b></p>
-                      <p>{draft.addressLine1}<br />{draft.addressLine2}<br />{draft.city}, {draft.state} - {draft.pinCode}</p>
-                      <p><b>Subject: Offer of Employment for the position of <Editable field="designation">{draft.designation}</Editable></b></p>
-                      <p>Dear <Editable field="candidateName">{draft.salutation} {draft.candidateName}</Editable>,</p>
-                      <p>We are pleased to confirm your selection and offer you the position of <Editable field="designation">{draft.designation}</Editable> at {draft.company.legalName} at an Annual CTC of <b>{formatINR(annualCtc)} ({annualCtcWords})</b>.</p>
-                      <ol className="offer-list">
-                        <li>In response to your interview, we are pleased to offer you employment.</li>
-                        <li>Your annual Cost to Company is <b>{formatINR(annualCtc)}</b>.</li>
-                        <li>You are required to join on <Editable field="joiningDate">{formatDate(draft.joiningDate)}</Editable> at <Editable field="workLocation">{draft.workLocation}</Editable>.</li>
-                        <li>Please sign and return this offer letter as a formal acceptance.</li>
-                        <li>Please submit the required joining documents on or before your joining date.</li>
-                      </ol>
-                      <p><b>Required Joining Documents</b></p>
-                      <table className="document-table"><tbody>{draft.joiningDocuments.map((doc, i) => (
-                        <tr key={i}>
-                          <td style={{ width: '8%' }}>{String.fromCharCode(97 + i)})</td>
-                          <td
-                            contentEditable
-                            suppressContentEditableWarning
-                            onInput={(event) => setDraft((p) => ({
-                              ...p,
-                              joiningDocuments: p.joiningDocuments.map((item, index) => index === i ? event.currentTarget.textContent || '' : item),
-                            }))}
-                          >{doc}</td>
-                        </tr>
-                      ))}</tbody></table>
-                      <div className="signature-row"><div><b>For {draft.company.legalName}</b><br /><br /><b>{draft.company.signatoryName}</b><br />{draft.company.signatoryDesignation}</div><div><b>Candidate Acceptance</b><br /><br />Signature: __________________<br />Date: __________________</div></div>
-                    </div>
-                  )}
-                  {pageNumber === 2 && (
-                    <div className="offer-document" contentEditable suppressContentEditableWarning>
-                      <div className="letter-head"><div className="logo-lockup"><b>if<span>c</span>cus</b><small>systec</small></div><div className="letter-meta"><b>Original Offer Letter</b><span>{draft.offerReference}</span></div></div>
-                      <h2>Employment Terms &amp; Conditions</h2>
-                      <p>Designation: <b><Editable field="designation">{draft.designation}</Editable></b></p>
-                      <p>Date of Joining: <Editable field="joiningDate">{formatDate(draft.joiningDate)}</Editable><br />Work Location: <Editable field="workLocation">{draft.workLocation}</Editable></p>
-                      <ol className="clause-list">{draft.clauses.map((clause, i) => (
-                        <li
-                          key={i}
-                          contentEditable
-                          suppressContentEditableWarning
-                          onInput={(event) => setDraft((p) => ({
-                            ...p,
-                            clauses: p.clauses.map((item, index) => index === i ? event.currentTarget.textContent || '' : item),
-                          }))}
-                        >{clause}</li>
-                      ))}</ol>
-                      <p>Probation: {draft.employmentTerms.probationMonths} months &nbsp;|&nbsp; Notice Period: {draft.employmentTerms.noticeDays} days &nbsp;|&nbsp; Working Hours: {draft.employmentTerms.workStartTime} to {draft.employmentTerms.workEndTime}</p>
-                    </div>
-                  )}
-                  {pageNumber === 3 && (
-                    <div className="offer-document" contentEditable suppressContentEditableWarning>
-                      <div className="letter-head"><div className="logo-lockup"><b>if<span>c</span>cus</b><small>systec</small></div><div className="letter-meta"><b>Annexure A</b><span>Remuneration &amp; Allowance Details</span></div></div>
-                      <h2>Annexure A</h2>
-                      <table className="document-table"><tbody>
-                        <tr><td>Annual Basic Salary</td><td>{formatINR(draft.basic * 12)}</td></tr>
-                        <tr><td>Annual House Rent Allowance</td><td>{formatINR(draft.hra * 12)}</td></tr>
-                        <tr><td>Annual Special Allowance / Bonus</td><td>{formatINR((draft.specialAllowance + draft.bonus) * 12)}</td></tr>
-                        <tr><td>Annual Fixed Pay</td><td>{formatINR(annualGross)}</td></tr>
-                      </tbody></table>
-                      <p>Benefits and flexi basket elections are governed by current Company policy. Telecom allowance, meal and fuel coupons (Sodexo), learning development allowance, gift voucher and children education and hostel allowance will be administered through the applicable benefit process.</p>
-                      <p><b>Annual CTC:</b> {formatINR(annualCtc)} ({annualCtcWords})</p>
-                      <p>For benefit elections and payroll queries, contact {draft.company.hrEmail}.</p>
-                    </div>
-                  )}
-                  {pageNumber === 4 && (
-                    <div className="offer-document" contentEditable suppressContentEditableWarning>
-                      <div className="letter-head"><div className="logo-lockup"><b>if<span>c</span>cus</b><small>systec</small></div><div className="letter-meta"><b>Cost To Company Details</b><span>{draft.offerReference}</span></div></div>
-                      <h2>CTC Details</h2>
-                      <table className="document-table"><thead><tr><th>Salary Components</th><th>Monthly</th><th>Annual</th></tr></thead><tbody>
-                        <tr><td>Basic + DA</td><td>{formatINR(draft.basic)}</td><td>{formatINR(draft.basic * 12)}</td></tr>
-                        <tr><td>House Rent Allowance</td><td>{formatINR(draft.hra)}</td><td>{formatINR(draft.hra * 12)}</td></tr>
-                        <tr><td>Special Allowance</td><td>{formatINR(draft.specialAllowance)}</td><td>{formatINR(draft.specialAllowance * 12)}</td></tr>
-                        <tr><td>Bonus</td><td>{formatINR(draft.bonus)}</td><td>{formatINR(draft.bonus * 12)}</td></tr>
-                        <tr className="total-row"><td>Monthly / Annual Gross</td><td>{formatINR(monthlyGross)}</td><td>{formatINR(annualGross)}</td></tr>
-                        <tr><td>Provident Fund</td><td>{formatINR(draft.pf)}</td><td>{formatINR(draft.pf * 12)}</td></tr>
-                        <tr><td>ESI</td><td>{formatINR(draft.esi)}</td><td>{formatINR(draft.esi * 12)}</td></tr>
-                        <tr><td>Gratuity</td><td>{formatINR(draft.gratuity)}</td><td>{formatINR(draft.gratuity * 12)}</td></tr>
-                        <tr><td>Mediclaim</td><td>{formatINR(draft.mediclaim)}</td><td>{formatINR(draft.mediclaim * 12)}</td></tr>
-                        <tr className="total-row"><td>Company Contribution</td><td>{formatINR(monthlyContribution)}</td><td>{formatINR(annualContribution)}</td></tr>
-                        <tr className="total-row"><td>Total CTC</td><td>{formatINR(monthlyCtc)}</td><td>{formatINR(annualCtc)}</td></tr>
-                      </tbody></table>
-                      <p><b>Annual CTC in Words:</b> {annualCtcWords}</p>
-                      <p>Gratuity is payable subject to applicable law. Bonus payments are subject to Company policy and performance eligibility.</p>
-                      <p>Income tax declarations must be submitted through the payroll process within the prescribed timeline.</p>
-                      <div className="signature-row"><div><b>For {draft.company.legalName}</b><br /><br /><b>{draft.company.signatoryName}</b><br />{draft.company.signatoryDesignation}</div><div><b>Candidate Acceptance</b><br /><br />Signature: __________________<br />Date: __________________</div></div>
-                    </div>
-                  )}
-                </article>
-              ))}
-            </div>
+            {previewUrl ? (
+              <div className="mx-auto flex flex-col items-center gap-6" style={{ width: `${595.28 * zoom / 72}px` }}>
+                {[1, 2, 3, 4].map((pageNumber) => (
+                  <div
+                    key={pageNumber}
+                    id={`offer-page-${pageNumber}`}
+                    className="relative origin-top bg-white shadow-md"
+                    style={{
+                      width: `${595.28 * zoom / 72}px`,
+                      height: `${841.89 * zoom / 72}px`,
+                    }}
+                  >
+                    <canvas
+                      ref={(element) => { canvasRefs.current[pageNumber - 1] = element; }}
+                      className="absolute left-0 top-0 block"
+                    />
+                    <div
+                      ref={(element) => { textLayerRefs.current[pageNumber - 1] = element; }}
+                      className="pdf-text-layer pdf-edit-mode absolute left-0 top-0"
+                    />
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="mx-auto flex h-[297mm] w-[210mm] items-center justify-center border border-neutral-200 bg-white text-xs text-neutral-500">
+                Generating exact offer letter preview...
+              </div>
+            )}
           </div>
 
           <div className="h-12 shrink-0 border-t border-neutral-200 bg-white flex items-center justify-center gap-3">
-            <button type="button" onClick={() => setPage((p) => Math.max(1, p - 1))} disabled={page === 1} className="page-btn"><ChevronLeft className="h-4 w-4" /></button>
+            <button type="button" onClick={() => {
+              const next = Math.max(1, page - 1);
+              setPage(next);
+              document.getElementById(`offer-page-${next}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }} disabled={page === 1} className="page-btn"><ChevronLeft className="h-4 w-4" /></button>
             <span className="text-xs text-neutral-700">Page {page} of 4</span>
-            <button type="button" onClick={() => setPage((p) => Math.min(4, p + 1))} disabled={page === 4} className="page-btn"><ChevronRight className="h-4 w-4" /></button>
+            <button type="button" onClick={() => {
+              const next = Math.min(4, page + 1);
+              setPage(next);
+              document.getElementById(`offer-page-${next}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }} disabled={page === 4} className="page-btn"><ChevronRight className="h-4 w-4" /></button>
           </div>
         </section>
       </div>

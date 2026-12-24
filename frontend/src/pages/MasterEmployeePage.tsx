@@ -61,6 +61,7 @@ export const MasterEmployeePage: React.FC = () => {
   const [search, setSearch] = useState('');
   const [departmentFilter, setDepartmentFilter] = useState('All');
   const [statusFilter, setStatusFilter] = useState('All');
+  const [actionsFilter, setActionsFilter] = useState<'All' | 'Resignations' | 'Change Requests' | 'Birthdays'>('All');
   const [visibleColumns, setVisibleColumns] = useState<string[]>(COLUMNS.map((c) => c.key));
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
@@ -352,7 +353,12 @@ export const MasterEmployeePage: React.FC = () => {
         e.phone.toLowerCase().includes(q);
       const matchesDept = departmentFilter === 'All' || e.department === departmentFilter;
       const matchesStatus = statusFilter === 'All' || e.employmentStatus === statusFilter;
-      return matchesSearch && matchesDept && matchesStatus;
+      const matchesActions =
+        actionsFilter === 'All' ||
+        (actionsFilter === 'Resignations' && Boolean(e.resignation)) ||
+        (actionsFilter === 'Change Requests' && Boolean(getPendingChangeRequestForEmployee(e.employeeId))) ||
+        (actionsFilter === 'Birthdays' && isBirthdayTomorrow(e.dateOfBirth));
+      return matchesSearch && matchesDept && matchesStatus && matchesActions;
     }).sort((a, b) => {
       const hasAlert = (emp: MasterEmployee) =>
         isBirthdayTomorrow(emp.dateOfBirth) ||
@@ -362,7 +368,7 @@ export const MasterEmployeePage: React.FC = () => {
       const bAlert = hasAlert(b) ? 0 : 1;
       return aAlert - bAlert;
     });
-  }, [state.masterEmployees, search, departmentFilter, statusFilter, getPendingChangeRequestForEmployee]);
+  }, [state.masterEmployees, search, departmentFilter, statusFilter, actionsFilter, getPendingChangeRequestForEmployee]);
 
   const totalPages = Math.max(1, Math.ceil(filteredEmployees.length / pageSize));
   const safePage = Math.min(page, totalPages);
@@ -463,6 +469,21 @@ export const MasterEmployeePage: React.FC = () => {
             <option value="Active">Active</option>
             <option value="On Notice">On Notice</option>
             <option value="Inactive">Inactive</option>
+          </select>
+
+          <select
+            value={actionsFilter}
+            onChange={(e) => {
+              setActionsFilter(e.target.value as 'All' | 'Resignations' | 'Change Requests' | 'Birthdays');
+              setPage(1);
+            }}
+            aria-label="Filter by actions"
+            className="rounded border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-800 focus:border-blue-600 focus:outline-none"
+          >
+            <option value="All">All Actions</option>
+            <option value="Resignations">Resignations</option>
+            <option value="Change Requests">Change Requests</option>
+            <option value="Birthdays">Birthdays</option>
           </select>
         </div>
 

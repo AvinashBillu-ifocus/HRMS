@@ -4,15 +4,12 @@ import { useNavigate } from 'react-router-dom';
 import { Bell, ChevronDown, Download, Eye, Pencil, Plus, Search, Trash2 } from 'lucide-react';
 import { useHRMS } from '../context/HRMSContext';
 import type { OfferedCandidate } from '../types/hrms';
-import { getFullName } from '../utils/formatters';
+import { formatDate, getFullName } from '../utils/formatters';
 import { exportToCsv } from '../utils/csvExport';
-import { populateOfferTemplate } from '../templates/offerLetterTemplate';
-import { generateOfferLetterPdf } from '../services/pdfService';
 import { ColumnSelector, type ColumnOption } from '../components/ui/ColumnSelector';
 import { Pagination } from '../components/ui/Pagination';
 import { ActionMenu, type ActionMenuItem } from '../components/ui/ActionMenu';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
-import { Drawer } from '../components/ui/Drawer';
 import { CandidateFormDrawer } from '../components/offered/CandidateFormDrawer';
 
 const COLUMNS: ColumnOption[] = [
@@ -20,6 +17,7 @@ const COLUMNS: ColumnOption[] = [
   { key: 'name', label: 'Candidate Name', required: true },
   { key: 'contact', label: 'Email & Phone' },
   { key: 'designation', label: 'Designation' },
+  { key: 'doj', label: 'DOJ' },
   { key: 'status', label: 'Status', required: true },
   { key: 'actions', label: 'Actions', required: true },
 ];
@@ -193,12 +191,6 @@ export const OfferedCandidatesPage: React.FC = () => {
   const [formOpen, setFormOpen] = useState(false);
   const [editingCandidate, setEditingCandidate] = useState<OfferedCandidate | null>(null);
   const [deletingCandidate, setDeletingCandidate] = useState<OfferedCandidate | null>(null);
-  const [viewingOfferCandidateId, setViewingOfferCandidateId] = useState<string | null>(null);
-
-  const viewingOfferCandidate = useMemo(
-    () => state.offeredCandidates.find((c) => c.id === viewingOfferCandidateId) ?? null,
-    [state.offeredCandidates, viewingOfferCandidateId],
-  );
 
   const designations = useMemo(() => {
     const unique = new Set(state.offeredCandidates.map((c) => c.designation));
@@ -266,7 +258,11 @@ export const OfferedCandidatesPage: React.FC = () => {
         { key: 'phone', label: 'Phone', getValue: (r) => r.phone },
         { key: 'designation', label: 'Designation', getValue: (r) => r.designation },
         { key: 'annualCtc', label: 'Annual CTC', getValue: (r) => r.annualCtc },
-        { key: 'dateOfJoining', label: 'Date of Joining', getValue: (r) => r.dateOfJoining },
+        {
+          key: 'dateOfJoining',
+          label: 'DOJ',
+          getValue: (r) => r.generatedOffer ? formatDate(r.offerDraft?.joiningDate || r.dateOfJoining) : '',
+        },
         { key: 'status', label: 'Status', getValue: (r) => getDisplayStatus(r) },
       ],
       filteredCandidates,
@@ -280,7 +276,53 @@ export const OfferedCandidatesPage: React.FC = () => {
       items.push({
         label: 'View Offer',
         icon: <Eye className="w-3.5 h-3.5" />,
-        onClick: () => setViewingOfferCandidateId(candidate.id),
+        onClick: () => {
+          const openedTab = window.open('about:blank', '_blank');
+          if (!openedTab) {
+            pushToast('error', 'Popup Blocked', 'Allow popups to open the offer letter PDF.');
+            return;
+          }
+
+          void (async () => {
+            try {
+              const recordResponse = await fetch(`/api/offers/${encodeURIComponent(candidate.candidateId)}`);
+              if (recordResponse.ok) {
+                const record = await recordResponse.json();
+                const pdfFile = record?.pdfFile;
+                if (pdfFile) {
+                  openedTab.location.href = `/uploads/${encodeURIComponent(pdfFile)}?v=${Date.now()}`;
+                  return;
+                }
+              }
+
+              if (candidate.offerDraft) {
+                const previewResponse = await fetch('/api/offers/preview', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    candidateId: candidate.candidateId,
+                    draft: candidate.offerDraft,
+                  }),
+                });
+                const previewResult = await previewResponse.json();
+                if (!previewResponse.ok || !previewResult.success || !previewResult.pdfUrl) {
+                  throw new Error(previewResult.error || 'Unable to open the offer letter.');
+                }
+                openedTab.location.href = `${previewResult.pdfUrl}?v=${Date.now()}`;
+                return;
+              }
+
+              throw new Error('The latest offer letter PDF is not available.');
+            } catch (error) {
+              openedTab.close();
+              pushToast(
+                'error',
+                'Offer Letter Unavailable',
+                error instanceof Error ? error.message : 'Could not open the offer letter PDF.',
+              );
+            }
+          })();
+        },
       });
     }
 
@@ -411,6 +453,7 @@ export const OfferedCandidatesPage: React.FC = () => {
                 {showCol('name') && <th className="px-3 py-2.5">Candidate Name</th>}
                 {showCol('contact') && <th className="px-3 py-2.5">Email &amp; Phone</th>}
                 {showCol('designation') && <th className="px-3 py-2.5">Designation</th>}
+                {showCol('doj') && <th className="px-3 py-2.5">DOJ</th>}
                 {showCol('status') && <th className="px-3 py-2.5">Status</th>}
                 {showCol('actions') && <th className="px-3 py-2.5 text-right w-16">Actions</th>}
               </tr>
@@ -451,6 +494,13 @@ export const OfferedCandidatesPage: React.FC = () => {
                       {showCol('designation') && (
                         <td className="px-3 py-2.5 text-neutral-800 whitespace-nowrap">
                           {candidate.designation}
+                        </td>
+                      )}
+                      {showCol('doj') && (
+                        <td className="px-3 py-2.5 text-neutral-800 whitespace-nowrap">
+                          {candidate.generatedOffer
+                            ? formatDate(candidate.offerDraft?.joiningDate || candidate.dateOfJoining)
+                            : ''}
                         </td>
                       )}
                       {showCol('status') && (
@@ -519,72 +569,6 @@ export const OfferedCandidatesPage: React.FC = () => {
           }
         }}
       />
-
-      {/* View Offer Drawer */}
-      <Drawer
-        open={Boolean(viewingOfferCandidate)}
-        onClose={() => setViewingOfferCandidateId(null)}
-        title="Offer Letter"
-        subtitle={
-          viewingOfferCandidate
-            ? `${getFullName(viewingOfferCandidate)} — ${viewingOfferCandidate.designation} (${viewingOfferCandidate.offerNumber})`
-            : undefined
-        }
-        widthClass="max-w-2xl"
-        footer={
-          viewingOfferCandidate && (
-            <>
-              <button
-                type="button"
-                onClick={() => setViewingOfferCandidateId(null)}
-                className="rounded border border-neutral-300 bg-white px-3.5 py-1.5 text-xs font-medium text-neutral-800 hover:bg-neutral-100"
-              >
-                Close
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  try {
-                    const fileName = generateOfferLetterPdf(viewingOfferCandidate, true);
-                    pushToast('success', 'PDF Downloaded', `${fileName} downloaded.`);
-                  } catch {
-                    pushToast('error', 'Download Failed', 'Could not download offer letter PDF.');
-                  }
-                }}
-                className="inline-flex items-center gap-1.5 rounded bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
-              >
-                <Download className="w-3.5 h-3.5" />
-                Download PDF
-              </button>
-            </>
-          )
-        }
-      >
-        {viewingOfferCandidate && (
-          <div className="rounded-md border border-neutral-200 bg-white shadow-sm overflow-hidden">
-            <div className="h-1.5 w-full bg-blue-600" />
-            <div className="p-5 sm:p-6 space-y-5 text-[12.5px] leading-relaxed text-neutral-900 font-sans">
-              <div className="whitespace-pre-wrap">
-                {populateOfferTemplate(viewingOfferCandidate)}
-              </div>
-              <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-neutral-100">
-                <a
-                  href={`/offer-response/${viewingOfferCandidate.responseToken}?action=accept`}
-                  className="inline-flex items-center justify-center rounded bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-blue-700"
-                >
-                  Accept Offer
-                </a>
-                <a
-                  href={`/offer-response/${viewingOfferCandidate.responseToken}?action=reject`}
-                  className="inline-flex items-center justify-center rounded border border-red-300 bg-red-50 px-4 py-2 text-xs font-medium text-red-700 hover:bg-red-100"
-                >
-                  Reject Offer
-                </a>
-              </div>
-            </div>
-          </div>
-        )}
-      </Drawer>
 
       {/* Delete Confirmation Dialog */}
       <ConfirmDialog

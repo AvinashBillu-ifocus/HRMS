@@ -2,3 +2,10 @@ node_modules/
 dist/
 .brain/
 *.tsbuildinfo
+backend/uploads/
+backend/data/
+.validation/
+frontend/dist/
+backend/target/
+backend/uploads/
+backend/data/

@@ -10,9 +10,11 @@ export type OfferStatus =
 export type JoiningWorkflowStatus =
   | 'Email for Documents'
   | 'Awaiting Documents'
-  | 'Employment Letter'
+  | 'Map Client & PO'
   | 'Awaiting Joining'
-  | 'Joined';
+  | 'Joined'
+  | 'Employment Letter'
+  | 'Master Employee';
 
 export type EmploymentStatus = 'Active' | 'On Notice' | 'Inactive';
 
@@ -306,7 +308,12 @@ export interface JoiningDocumentCheck {
 export interface JoiningCandidate extends Omit<OfferedCandidate, 'status'> {
   joiningStatus: JoiningWorkflowStatus;
   actualJoiningDate: string;
+  joiningConfirmedAt?: string;
   acceptedAt: string;
+  clientId?: string;
+  clientName?: string;
+  poId?: string;
+  poNumber?: string;
   documentsToken?: string;
   documentChecks: JoiningDocumentCheck[];
   sentDocumentIds?: string[];
@@ -358,6 +365,10 @@ export interface MasterEmployee {
   id: string;
   employeeId: string;
   candidateId?: string;
+  clientId?: string;
+  clientName?: string;
+  poId?: string;
+  poNumber?: string;
   salutation: Salutation;
   firstName: string;
   lastName: string;

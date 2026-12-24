@@ -2,13 +2,11 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Bell,
-  CheckCircle2,
   Download,
   Eye,
   FileText,
   FolderOpen,
   History,
-  Mail,
   Paperclip,
   Pencil,
   RefreshCw,
@@ -19,6 +17,7 @@ import { useHRMS } from '../context/HRMSContext';
 import type {
   ActivityHistoryEntry,
   JoiningCandidate,
+  JoiningWorkflowStatus,
   OfferedCandidate,
   StoredFileRef,
 } from '../types/hrms';
@@ -36,7 +35,6 @@ import {
 import { Pagination } from '../components/ui/Pagination';
 import { ActionMenu, type ActionMenuItem } from '../components/ui/ActionMenu';
 import { Drawer } from '../components/ui/Drawer';
-import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { CandidateFormDrawer } from '../components/offered/CandidateFormDrawer';
 import { HistoryDrawer } from '../components/ui/HistoryDrawer';
 
@@ -44,14 +42,15 @@ const FILTER_OPTIONS = [
   'All',
   'Email for Documents',
   'Awaiting Documents',
-  'Employment Letter',
+  'Map Client & PO',
   'Awaiting Joining',
+  'Joined',
+  'Employment Letter',
 ] as const;
 
 export const CandidateJoinPage: React.FC = () => {
   const {
     state,
-    updateJoiningDoj,
     updateJoiningCandidate,
     addHrJoiningAttachment,
     replaceHrJoiningAttachment,
@@ -59,6 +58,7 @@ export const CandidateJoinPage: React.FC = () => {
     sendJoiningReminder,
     sendDocumentsRequestEmail,
     confirmDocumentsReceived,
+    mapCandidateClientPo,
     generateEmploymentLetter,
     sendEmploymentLetter,
     markCandidateJoined,
@@ -79,6 +79,12 @@ export const CandidateJoinPage: React.FC = () => {
 
   const [empLetterCandidateId, setEmpLetterCandidateId] = useState<string | null>(null);
   const [confirmJoinCandidate, setConfirmJoinCandidate] = useState<JoiningCandidate | null>(null);
+  const [confirmJoinDate, setConfirmJoinDate] = useState('');
+  const [confirmDocsCandidate, setConfirmDocsCandidate] = useState<JoiningCandidate | null>(null);
+  const [mappingCandidate, setMappingCandidate] = useState<JoiningCandidate | null>(null);
+  const [mappingClient, setMappingClient] = useState('');
+  const [mappingPo, setMappingPo] = useState('');
+  const [mappingPoType, setMappingPoType] = useState<'Single' | 'Group'>('Single');
 
   // Actions Menu drawers
   const [viewCandidateId, setViewCandidateId] = useState<string | null>(null);
@@ -241,7 +247,7 @@ export const CandidateJoinPage: React.FC = () => {
     setEmailSubject(template.subject);
     setEmailBody(template.body);
     setVerifiedDocIds(candidate.documentChecks.filter((d) => d.verified).map((d) => d.id));
-    setSelectedDocIds([]);
+    setSelectedDocIds(candidate.documentChecks.map((d) => d.id));
   };
 
   const openReminderDrawer = (candidate: JoiningCandidate) => {
@@ -283,7 +289,7 @@ export const CandidateJoinPage: React.FC = () => {
         isJoiningDateReached(doj);
       if (isJoiningReadyToday) return 0; // Today's joining first
       if (!c.documentsReceivedAt && !c.documentsEmailSentAt) return 1; // Email for Documents
-      if (c.documentsReceivedAt && !c.employmentLetterSentAt) return 2; // Employment Letter
+      if (c.joiningConfirmedAt) return 2;
       if (c.documentsEmailSentAt && !c.documentsReceivedAt) return 3; // Awaiting Documents
       return 4; // Upcoming joiners (Awaiting Joining with future DOJ)
     };
@@ -353,28 +359,36 @@ export const CandidateJoinPage: React.FC = () => {
         );
         return;
       }
+      if (!candidate.joiningConfirmedAt || candidate.joiningStatus !== 'Joined') {
+        pushToast(
+          'error',
+          'Joined Status Required',
+          'Confirm Joined before generating the Employment Letter.',
+        );
+        return;
+      }
       setEmpLetterCandidateId(candidate.id);
       return;
     }
     if (target === 'joined') {
-      if (!candidate.documentsReceivedAt || !candidate.employmentLetterSentAt) {
+      if (!candidate.documentsReceivedAt) {
         pushToast(
           'error',
-          'Previous Steps Required',
-          'Complete Documents verification and send the Employment Letter first.',
+          'Documents Required',
+          'Complete Documents Received and Client & PO Mapping first.',
         );
         return;
       }
-      const doj = candidate.actualJoiningDate || candidate.dateOfJoining;
-      if (!isJoiningDateReached(doj)) {
+      if (!candidate.clientName?.trim() || !candidate.poNumber?.trim()) {
         pushToast(
           'error',
-          'Joining Date Not Reached',
-          `The Joined action will be enabled on ${formatDate(doj)}.`,
+          'Client & PO Required',
+          'Map the candidate to an existing client and PO before joining.',
         );
         return;
       }
       setConfirmJoinCandidate(candidate);
+      setConfirmJoinDate(candidate.actualJoiningDate || candidate.dateOfJoining || '');
     }
   };
 
@@ -449,66 +463,92 @@ export const CandidateJoinPage: React.FC = () => {
   };
 
   const renderStatusControl = (candidate: JoiningCandidate) => {
+    const statusFontColors: Record<JoiningWorkflowStatus, string> = {
+      'Email for Documents': '#2563EB',
+      'Awaiting Documents': '#D97706',
+      'Map Client & PO': '#7C3AED',
+      'Awaiting Joining': '#0891B2',
+      'Joined': '#15803D',
+      'Employment Letter': '#DB2777',
+      'Master Employee': '#15803D',
+    };
     const docsDone = Boolean(candidate.documentsReceivedAt);
     const docsSent = Boolean(candidate.documentsEmailSentAt);
     const letterSent = Boolean(candidate.employmentLetterSentAt);
-    const hasDoj = Boolean(candidate.actualJoiningDate?.trim());
+    const mapped = Boolean(candidate.clientName?.trim() && candidate.poNumber?.trim());
+    const joined = Boolean(candidate.joiningConfirmedAt);
+    const currentValue: JoiningWorkflowStatus =
+      letterSent
+        ? 'Employment Letter'
+        : joined && docsDone && mapped
+          ? 'Joined'
+        : mapped && docsDone
+          ? 'Awaiting Joining'
+          : docsDone
+            ? 'Map Client & PO'
+            : docsSent
+              ? 'Awaiting Documents'
+              : 'Email for Documents';
 
-    if (!docsDone) {
-      return (
-        <button
-          type="button"
-          onClick={() => handleOpenStep(candidate, 'docs')}
-          className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1 text-xs font-medium ${docsSent
-            ? 'border-blue-300 bg-blue-50 text-blue-700 hover:bg-blue-100'
-            : 'border-neutral-300 bg-white text-neutral-800 hover:bg-neutral-50'
-            }`}
-        >
-          <Mail className="w-3 h-3" />
-          {docsSent ? 'Awaiting Documents' : 'Email for Documents'}
-        </button>
-      );
-    }
+    const options: { value: JoiningWorkflowStatus; label: string; enabled: boolean }[] = [
+      { value: 'Email for Documents', label: docsSent ? '✓ Email for Documents' : 'Email for Documents', enabled: currentValue === 'Email for Documents' },
+      { value: 'Awaiting Documents', label: docsDone ? '✓ Awaiting Documents' : 'Awaiting Documents', enabled: currentValue === 'Awaiting Documents' },
+      { value: 'Map Client & PO', label: mapped ? '✓ Map Client & PO' : 'Map Client & PO', enabled: currentValue === 'Map Client & PO' },
+      { value: 'Awaiting Joining', label: joined ? '✓ Awaiting Joining' : 'Awaiting Joining', enabled: currentValue === 'Awaiting Joining' },
+      { value: 'Joined', label: joined ? '✓ Joined' : 'Joined', enabled: currentValue === 'Joined' },
+      { value: 'Employment Letter', label: letterSent ? '✓ Employment Letter' : 'Employment Letter', enabled: joined && docsDone && mapped },
+    ];
 
-    if (!letterSent) {
-      return (
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => handleOpenStep(candidate, 'employment')}
-            className="inline-flex items-center gap-1.5 rounded border border-blue-600 bg-white px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-50"
-          >
-            <FileText className="w-3 h-3" />
-            Employment Letter
-          </button>
-          {!hasDoj && <span className="text-[11px] text-red-600 font-medium">DOJ required</span>}
-        </div>
-      );
-    }
-
-    const doj = candidate.actualJoiningDate || candidate.dateOfJoining;
-    const canMarkJoined = isJoiningDateReached(doj);
+    const onStatusChange = (value: string) => {
+      if (value === 'Email for Documents') {
+        const template = buildDocumentsRequestEmail(candidate);
+        setDocsCandidateId(candidate.id);
+        setEmailSubject(template.subject);
+        setEmailBody(template.body);
+        setVerifiedDocIds(candidate.documentChecks.filter((d) => d.verified).map((d) => d.id));
+        setSelectedDocIds(candidate.documentChecks.map((d) => d.id));
+      }
+      if (value === 'Awaiting Documents') {
+        setConfirmDocsCandidate(candidate);
+      }
+      if (value === 'Map Client & PO') {
+        setMappingCandidate(candidate);
+        setMappingClient(candidate.clientName || '');
+        setMappingPo(candidate.poNumber || '');
+        const existingPo = state.purchaseOrders.find((po) => po.poNumber === candidate.poNumber);
+        setMappingPoType(existingPo?.poType || 'Single');
+      }
+      if (value === 'Awaiting Joining') handleOpenStep(candidate, 'joined');
+      if (value === 'Joined') handleOpenStep(candidate, 'employment');
+      if (value === 'Employment Letter') handleOpenStep(candidate, 'employment');
+    };
 
     return (
-      <div className="flex items-center gap-2">
-        <span className="inline-flex items-center rounded border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700">
-          Awaiting Joining
-        </span>
-        <button
-          type="button"
-          disabled={!canMarkJoined}
-          title={
-            canMarkJoined
-              ? 'Mark candidate as Joined'
-              : `Enabled on the Date of Joining (${formatDate(doj)})`
-          }
-          onClick={() => handleOpenStep(candidate, 'joined')}
-          className="inline-flex items-center gap-1 rounded bg-blue-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-45"
-        >
-          <CheckCircle2 className="w-3 h-3" />
-          Joined
-        </button>
-      </div>
+      <select
+        aria-label="Candidate join status"
+        value=""
+        style={{ color: statusFontColors[currentValue] }}
+        onChange={(event) => {
+          const value = event.target.value;
+          event.currentTarget.value = currentValue;
+          if (value) onStatusChange(value);
+        }}
+        className="h-8 max-w-[190px] rounded border border-blue-300 bg-blue-50 px-2 text-xs font-medium text-blue-700 outline-none"
+      >
+        <option value="" disabled style={{ color: statusFontColors[currentValue] }}>
+          {joined && docsDone && mapped ? 'Employment Letter' : currentValue}
+        </option>
+        {options.map((option) => (
+          <option
+            key={option.value}
+            value={option.value}
+            disabled={!option.enabled}
+            style={{ color: statusFontColors[option.value] }}
+          >
+            {option.label}
+          </option>
+        ))}
+      </select>
     );
   };
 
@@ -631,13 +671,12 @@ export const CandidateJoinPage: React.FC = () => {
                       {candidate.designation}
                     </td>
                     <td className="px-3 py-2.5 whitespace-nowrap">
-                      <input
-                        type="date"
-                        value={candidate.actualJoiningDate || candidate.dateOfJoining}
-                        aria-label={`Confirmed DOJ for ${getFullName(candidate)}`}
-                        onChange={(e) => updateJoiningDoj(candidate.id, e.target.value)}
-                        className="rounded border border-neutral-300 bg-white px-2 py-1 text-xs text-neutral-900 focus:border-blue-600 focus:outline-none"
-                      />
+                      <span
+                        aria-label={`Offer DOJ for ${getFullName(candidate)}`}
+                        className="text-xs text-neutral-900"
+                      >
+                        {formatDate(candidate.dateOfJoining)}
+                      </span>
                     </td>
                     <td className="px-3 py-2.5 whitespace-nowrap">
                       {renderStatusControl(candidate)}
@@ -1030,6 +1069,7 @@ export const CandidateJoinPage: React.FC = () => {
         open={Boolean(docsCandidate)}
         onClose={() => setDocsCandidateId(null)}
         title="Email for Documents"
+        centered
         subtitle={
           docsCandidate ? `${getFullName(docsCandidate)} — ${docsCandidate.designation}` : undefined
         }
@@ -1042,7 +1082,7 @@ export const CandidateJoinPage: React.FC = () => {
                 onClick={() => setDocsCandidateId(null)}
                 className="rounded border border-neutral-300 bg-white px-3.5 py-1.5 text-xs font-medium text-neutral-800 hover:bg-neutral-100"
               >
-                Close
+                Cancel
               </button>
                {!docsCandidate.documentsEmailSentAt ? (
                  <button
@@ -1053,18 +1093,7 @@ export const CandidateJoinPage: React.FC = () => {
                  >
                    Send Email ({selectedDocIds.length} selected)
                  </button>
-               ) : !docsCandidate.documentsReceivedAt ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    confirmDocumentsReceived(docsCandidate.id, verifiedDocIds);
-                    setDocsCandidateId(null);
-                  }}
-                  className="rounded bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
-                >
-                  Documents Received
-                </button>
-              ) : null}
+               ) : null}
             </>
           )
         }
@@ -1276,7 +1305,7 @@ export const CandidateJoinPage: React.FC = () => {
                 onClick={() => setEmpLetterCandidateId(null)}
                 className="rounded border border-neutral-300 bg-white px-3.5 py-1.5 text-xs font-medium text-neutral-800 hover:bg-neutral-100"
               >
-                Close
+                Cancel
               </button>
               <button
                 type="button"
@@ -1325,25 +1354,200 @@ export const CandidateJoinPage: React.FC = () => {
         )}
       </Drawer>
 
-      {/* Step 3: Joined Confirmation Dialog */}
-      <ConfirmDialog
-        open={Boolean(confirmJoinCandidate)}
-        title="Confirm Candidate Joined"
-        description={
-          confirmJoinCandidate
-            ? `Mark ${getFullName(confirmJoinCandidate)} (${confirmJoinCandidate.candidateId}) as Joined with DOJ ${formatDate(confirmJoinCandidate.actualJoiningDate || confirmJoinCandidate.dateOfJoining)}? This will create a Master Employee record with a unique Employee ID, transfer all documents and history, and remove the candidate from Candidate Join.`
-            : ''
-        }
-        confirmLabel="Confirm Joined"
-        cancelLabel="Cancel"
-        onCancel={() => setConfirmJoinCandidate(null)}
-        onConfirm={() => {
-          if (confirmJoinCandidate) {
-            markCandidateJoined(confirmJoinCandidate.id);
-          }
-          setConfirmJoinCandidate(null);
-        }}
-      />
+      {mappingCandidate && (
+        <div className="fixed inset-0 z-[100] flex h-screen w-screen items-center justify-center bg-black/30 p-4">
+          <div className="w-full max-w-md rounded-md border border-neutral-200 bg-white shadow-xl">
+            <div className="border-b border-neutral-200 px-5 py-4">
+              <h2 className="text-sm font-semibold text-neutral-950">Map Client & PO</h2>
+              <p className="mt-1 text-xs text-neutral-500">{getFullName(mappingCandidate)} — {mappingCandidate.candidateId}</p>
+            </div>
+            <div className="space-y-4 px-5 py-5">
+              <label className="block">
+                <span className="mb-1 block text-xs font-medium text-neutral-700">Candidate Name</span>
+                <input
+                  readOnly
+                  value={getFullName(mappingCandidate)}
+                  className="h-9 w-full rounded border border-neutral-200 bg-neutral-50 px-3 text-xs text-neutral-700"
+                />
+              </label>
+              <label className="block">
+                <span className="mb-1 block text-xs font-medium text-neutral-700">Client *</span>
+                <select
+                  className="h-9 w-full rounded border border-neutral-300 px-3 text-xs outline-none focus:border-blue-500"
+                  value={mappingClient}
+                  onChange={(event) => {
+                    setMappingClient(event.target.value);
+                    setMappingPo('');
+                    setMappingPoType('Single');
+                  }}
+                >
+                  <option value="">Select client</option>
+                  {state.clients.filter((client) => client.status === 'Active').map((client) => (
+                    <option key={client.id} value={client.clientName}>{client.clientName}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="block">
+                <span className="mb-1 block text-xs font-medium text-neutral-700">PO Type *</span>
+                <select
+                  className="h-9 w-full rounded border border-neutral-300 px-3 text-xs outline-none focus:border-blue-500"
+                  value={mappingPoType}
+                  onChange={(event) => {
+                    setMappingPoType(event.target.value as 'Single' | 'Group');
+                    setMappingPo('');
+                  }}
+                >
+                  <option value="Single">Single PO</option>
+                  <option value="Group">Group PO</option>
+                </select>
+              </label>
+              <label className="block">
+                <span className="mb-1 block text-xs font-medium text-neutral-700">Purchase Order *</span>
+                <select
+                  className="h-9 w-full rounded border border-neutral-300 px-3 text-xs outline-none focus:border-blue-500"
+                  value={mappingPo}
+                  disabled={!mappingClient}
+                  onChange={(event) => setMappingPo(event.target.value)}
+                >
+                  <option value="">Select PO</option>
+                  {state.purchaseOrders
+                    .filter((po) =>
+                      (po.clientName === mappingClient ||
+                        po.clientId === state.clients.find((client) => client.clientName === mappingClient)?.id) &&
+                      po.poType === mappingPoType &&
+                      po.status !== 'Expired',
+                    )
+                    .map((po) => (
+                      <option key={po.id} value={po.poNumber}>{po.poNumber}</option>
+                    ))}
+                </select>
+              </label>
+              {(() => {
+                const selectedPo = state.purchaseOrders.find(
+                  (po) =>
+                    po.poNumber === mappingPo &&
+                    (
+                      po.clientName === mappingClient ||
+                      po.clientId === state.clients.find((client) => client.clientName === mappingClient)?.id
+                    ),
+                );
+                return (
+                  <div className="grid grid-cols-2 gap-3">
+                    <label className="block">
+                      <span className="mb-1 block text-xs font-medium text-neutral-700">PO Start Date</span>
+                      <input readOnly value={selectedPo ? formatDate(selectedPo.poStartDate) : ''} className="h-9 w-full rounded border border-neutral-200 bg-neutral-50 px-3 text-xs" />
+                    </label>
+                    <label className="block">
+                      <span className="mb-1 block text-xs font-medium text-neutral-700">PO Expiry Date</span>
+                      <input readOnly value={selectedPo ? formatDate(selectedPo.poEndDate) : ''} className="h-9 w-full rounded border border-neutral-200 bg-neutral-50 px-3 text-xs" />
+                    </label>
+                  </div>
+                );
+              })()}
+            </div>
+            <div className="flex justify-end gap-2 border-t border-neutral-200 px-5 py-3">
+              <button
+                type="button"
+                onClick={() => setMappingCandidate(null)}
+                className="rounded border border-neutral-300 px-3.5 py-1.5 text-xs font-medium text-neutral-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={
+                  !mappingClient ||
+                  !mappingPo ||
+                  !state.purchaseOrders.some(
+                    (po) =>
+                      po.poNumber === mappingPo &&
+                      (
+                        po.clientName === mappingClient ||
+                        po.clientId === state.clients.find((client) => client.clientName === mappingClient)?.id
+                      ) &&
+                      po.poType === mappingPoType &&
+                      po.status !== 'Expired',
+                  )
+                }
+                onClick={() => {
+                  const result = mapCandidateClientPo(mappingCandidate.id, mappingClient, mappingPo);
+                  if (result.success) setMappingCandidate(null);
+                }}
+                className="rounded bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                Save Mapping
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {confirmDocsCandidate && (
+        <div className="fixed inset-0 z-[100] flex h-screen w-screen items-center justify-center bg-black/30 p-4">
+          <div className="w-full max-w-md rounded-md border border-neutral-200 bg-white shadow-xl">
+            <div className="border-b border-neutral-200 px-5 py-4">
+              <h2 className="text-sm font-semibold text-neutral-950">Documents Received</h2>
+              <p className="mt-2 text-xs text-neutral-600">
+                Confirm that all required documents for {getFullName(confirmDocsCandidate)} have been received.
+              </p>
+            </div>
+            <div className="flex justify-end gap-2 border-t border-neutral-200 px-5 py-3">
+              <button type="button" onClick={() => setConfirmDocsCandidate(null)} className="rounded border border-neutral-300 px-3.5 py-1.5 text-xs font-medium text-neutral-700">
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const result = confirmDocumentsReceived(confirmDocsCandidate.id, verifiedDocIds);
+                  if (result.success) setConfirmDocsCandidate(null);
+                }}
+                className="rounded bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white"
+              >
+                Mark as Received
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {confirmJoinCandidate && (
+        <div className="fixed inset-0 z-[100] flex h-screen w-screen items-center justify-center bg-black/30 p-4">
+          <div className="w-full max-w-md rounded-md border border-neutral-200 bg-white shadow-xl">
+            <div className="border-b border-neutral-200 px-5 py-4">
+              <h2 className="text-sm font-semibold text-neutral-950">Confirm Candidate Joined</h2>
+              <p className="mt-1 text-xs text-neutral-500">{getFullName(confirmJoinCandidate)} — {confirmJoinCandidate.candidateId}</p>
+            </div>
+            <div className="px-5 py-5">
+              <label className="block">
+                <span className="mb-1 block text-xs font-medium text-neutral-700">Actual Joining Date *</span>
+                <input
+                  type="date"
+                  max={new Date().toISOString().slice(0, 10)}
+                  value={confirmJoinDate}
+                  onChange={(event) => setConfirmJoinDate(event.target.value)}
+                  className="h-9 w-full rounded border border-neutral-300 px-3 text-xs outline-none focus:border-blue-500"
+                />
+              </label>
+            </div>
+            <div className="flex justify-end gap-2 border-t border-neutral-200 px-5 py-3">
+              <button type="button" onClick={() => setConfirmJoinCandidate(null)} className="rounded border border-neutral-300 px-3.5 py-1.5 text-xs font-medium text-neutral-700">
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={!confirmJoinDate || confirmJoinDate > new Date().toISOString().slice(0, 10)}
+                onClick={() => {
+                  const result = markCandidateJoined(confirmJoinCandidate.id, confirmJoinDate);
+                  if (result.success) setConfirmJoinCandidate(null);
+                }}
+                className="rounded bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                Mark as Joined
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

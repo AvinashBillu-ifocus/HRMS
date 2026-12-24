@@ -1,0 +1,442 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+    background-color: #ffffff;
+    color: #0a0a0a;
+    font-size: 13px;
+    line-height: 1.45;
+  }
+}
+
+/* Subtle custom scrollbars for tables and drawers */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #d4d4d8;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #a1a1aa;
+}
+
+.toolbar-btn {
+  display: inline-flex;
+  height: 28px;
+  min-width: 28px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  color: #52525b;
+  font-size: 12px;
+}
+
+.toolbar-btn:hover {
+  border-color: #e4e4e7;
+  background: #f4f4f5;
+  color: #18181b;
+}
+
+.toolbar-select {
+  height: 28px;
+  border-radius: 4px;
+  border: 1px solid #d4d4d8;
+  background: #fff;
+  padding: 0 6px;
+  color: #52525b;
+  font-size: 12px;
+  outline: none;
+}
+
+.page-btn {
+  display: inline-flex;
+  height: 30px;
+  width: 30px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #d4d4d8;
+  border-radius: 5px;
+  background: #fff;
+  color: #52525b;
+}
+
+.page-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.a4-page {
+  width: 210mm;
+  min-height: 297mm;
+  margin: 0 auto 24px;
+  box-sizing: border-box;
+  background: #fff;
+  border: 1px solid #d4d4d8;
+  box-shadow: 0 2px 8px rgba(24, 24, 27, 0.12);
+  padding: 14mm 16mm 12mm;
+  color: #18181b;
+  font-size: 9pt;
+  line-height: 1.38;
+  position: relative;
+  overflow: hidden;
+}
+
+.offer-document {
+  min-height: 260mm;
+  outline: none;
+}
+
+.letter-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  border-top: 6px solid #2446a6;
+  border-bottom: 1px solid #d4d4d8;
+  padding: 7px 0 9px;
+  margin-bottom: 14px;
+}
+
+.logo-lockup {
+  display: flex;
+  flex-direction: column;
+  color: #2446a6;
+  line-height: 0.9;
+}
+
+.logo-lockup b {
+  font-size: 24px;
+  letter-spacing: -2px;
+}
+
+.logo-lockup b span {
+  color: #e11d48;
+}
+
+.logo-lockup small {
+  color: #2446a6;
+  font-size: 8px;
+  letter-spacing: 4px;
+  margin-left: 23px;
+  margin-top: 4px;
+}
+
+.letter-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  text-align: right;
+  font-size: 8.5pt;
+}
+
+.offer-list,
+.clause-list {
+  margin: 8px 0;
+  padding-left: 16px;
+}
+
+.clause-list li {
+  margin-bottom: 5px;
+  text-align: justify;
+}
+
+.document-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 8px 0;
+  font-size: 8.5pt;
+}
+
+.document-table th,
+.document-table td {
+  border: 1px solid #d4d4d8;
+  padding: 5px 6px;
+  vertical-align: top;
+}
+
+.document-table th {
+  background: #f4f4f5;
+  font-weight: 700;
+}
+
+.document-table .total-row {
+  background: #eff6ff;
+  font-weight: 700;
+}
+
+.signature-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16mm;
+  margin-top: 18mm;
+  border-top: 1px solid #d4d4d8;
+  padding-top: 8px;
+}
+
+.a4-page {
+  padding: 11mm 14mm 10mm;
+  font-family: Arial, Helvetica, sans-serif;
+  font-size: 8.2pt;
+  line-height: 1.25;
+}
+
+.offer-document {
+  position: relative;
+  min-height: 276mm;
+  overflow: hidden;
+}
+
+.offer-document > * {
+  position: relative;
+  z-index: 1;
+}
+
+.doc-official-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  min-height: 24mm;
+  border-bottom: 0.5px solid #cfcfcf;
+  padding-top: 2mm;
+  margin-bottom: 3mm;
+}
+
+.official-logo {
+  width: 55mm;
+  height: 20mm;
+  object-fit: contain;
+  object-position: left center;
+}
+
+.official-reference {
+  text-align: right;
+  font-size: 8.5pt;
+  margin-top: 7mm;
+}
+
+.doc-reference-line {
+  font-weight: 700;
+  margin-bottom: 1mm;
+  font-size: 8.5pt;
+}
+
+.doc-date {
+  text-align: right;
+  margin: -4mm 0 7mm;
+  font-size: 8.5pt;
+}
+
+.doc-address {
+  margin-bottom: 7mm;
+}
+
+.doc-address p,
+.doc-dear {
+  margin: 0 0 2mm;
+}
+
+.official-numbered {
+  margin: 3mm 0;
+  padding-left: 7mm;
+}
+
+.official-numbered li {
+  margin: 0 0 2mm;
+  padding-left: 1mm;
+  text-align: left;
+}
+
+.joining-doc-table {
+  width: 58%;
+  margin: 0 0 5mm 7mm;
+  border-collapse: collapse;
+  font-size: 7.8pt;
+}
+
+.joining-doc-table td {
+  border: 0;
+  padding: 0.8mm 1mm;
+  vertical-align: top;
+}
+
+.joining-doc-table .joining-letter {
+  width: 8mm;
+}
+
+.official-signature {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 18mm;
+  margin: 8mm 0 4mm;
+  font-size: 8.1pt;
+}
+
+.candidate-acceptance {
+  padding-top: 1mm;
+}
+
+.official-footer {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  border-top: 1px solid #a3a3a3;
+  padding-top: 1.5mm;
+  font-size: 7.2pt;
+  line-height: 1.25;
+  background: rgba(255, 255, 255, 0.92);
+}
+
+.terms-heading,
+.annexure-heading,
+.ctc-heading {
+  text-align: left;
+  margin-bottom: 3mm;
+  font-weight: 700;
+  font-size: 9pt;
+}
+
+.terms-heading {
+  text-align: center;
+}
+
+.terms-numbered {
+  padding-left: 6mm;
+  margin-top: 4mm;
+  font-size: 8pt;
+}
+
+.terms-numbered li {
+  margin-bottom: 1.7mm;
+  text-align: justify;
+}
+
+.annexure-heading {
+  font-size: 9pt;
+}
+
+.ctc-heading {
+  text-align: center;
+  font-size: 9pt;
+  margin: 2mm 0 5mm;
+}
+
+.ctc-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 3mm 0 4mm;
+  font-size: 8pt;
+}
+
+.ctc-table th,
+.ctc-table td {
+  border: 1px solid #777;
+  padding: 1.5mm 2mm;
+  text-align: left;
+}
+
+.ctc-table th:last-child,
+.ctc-table td:last-child {
+  text-align: right;
+  width: 40%;
+}
+
+.ctc-signature {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 20mm;
+  margin: 8mm 0 4mm;
+  font-size: 8pt;
+}
+
+.offer-docx-container {
+  min-height: 297mm;
+  outline: none;
+  overflow: visible;
+}
+
+.offer-docx-container [contenteditable='true'],
+.offer-docx-container section,
+.offer-docx-container article,
+.offer-docx-container p,
+.offer-docx-container td,
+.offer-docx-container th,
+.offer-docx-container span {
+  outline: none;
+  cursor: text;
+}
+
+.offer-docx-wrapper {
+  background: transparent !important;
+  padding: 0 !important;
+  align-items: flex-start !important;
+  width: 210mm;
+}
+
+.offer-docx-wrapper > section.offer-docx {
+  background: #fff;
+  box-shadow: 0 2px 8px rgba(24, 24, 27, 0.14);
+  margin: 0 0 20px;
+  overflow: hidden;
+}
+
+.pdf-text-layer {
+  z-index: 3;
+  overflow: hidden;
+  text-align: initial;
+  line-height: 1;
+  --scale-x: 1;
+  transform-origin: 0 0;
+}
+
+.pdf-text-layer > span {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0 0;
+  border: 1px solid transparent;
+  outline: none;
+  caret-color: transparent;
+  user-select: text;
+  -webkit-user-select: text;
+  pointer-events: auto;
+}
+
+.pdf-text-layer > span.editable-pdf-text:hover,
+.pdf-text-layer > span.editable-pdf-text:focus {
+  color: #111827;
+  background: rgba(255, 255, 255, 0.96);
+  border: 1px dashed #2563eb;
+  caret-color: #2563eb;
+  z-index: 10;
+  min-width: 8px;
+  min-height: 8px;
+  line-height: 1.08;
+  padding: 1px 2px;
+}
+
+.pdf-text-layer.pdf-edit-mode > span.editable-pdf-text {
+  color: transparent;
+  background: transparent;
+  border: 1px solid transparent;
+  caret-color: #2563eb;
+  pointer-events: auto;
+}
