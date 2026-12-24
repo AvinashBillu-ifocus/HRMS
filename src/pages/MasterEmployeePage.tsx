@@ -24,7 +24,6 @@ import type {
 import {
   formatDate,
   formatDateTime,
-  formatINR,
   getFullName,
   isBirthdayTomorrow,
 } from '../utils/formatters';
@@ -33,6 +32,7 @@ import { ColumnSelector, type ColumnOption } from '../components/ui/ColumnSelect
 import { Pagination } from '../components/ui/Pagination';
 import { ActionMenu } from '../components/ui/ActionMenu';
 import { Drawer } from '../components/ui/Drawer';
+import { EmployeeProfileDrawer } from '../components/employees/EmployeeProfileDrawer';
 import { HistoryDrawer } from '../components/ui/HistoryDrawer';
 import { generateOfferLetterPdf } from '../services/pdfService';
 
@@ -489,16 +489,40 @@ export const MasterEmployeePage: React.FC = () => {
           <table className="w-full border-collapse text-left">
             <thead>
               <tr className="border-b border-neutral-200 bg-neutral-50 text-[11px] font-semibold uppercase tracking-wide text-neutral-600">
-                {showCol('employeeId') && <th className="px-3 py-2.5">Employee ID</th>}
-                {showCol('name') && <th className="px-3 py-2.5">Employee Name</th>}
-                {showCol('designation') && <th className="px-3 py-2.5">Designation</th>}
-                {showCol('department') && <th className="px-3 py-2.5">Department</th>}
-                {showCol('contact') && <th className="px-3 py-2.5">Email &amp; Phone</th>}
-                {showCol('dateOfJoining') && <th className="px-3 py-2.5">Date of Joining</th>}
-                {showCol('employmentStatus') && (
-                  <th className="px-3 py-2.5">Employment Status</th>
+                {showCol('employeeId') && (
+                  <th className="sticky left-0 z-20 w-[130px] min-w-[130px] bg-neutral-50 px-3 py-2.5 whitespace-nowrap">
+                    Employee ID
+                  </th>
                 )}
-                {showCol('actions') && <th className="px-3 py-2.5 text-right w-16">Actions</th>}
+                {showCol('name') && (
+                  <th
+                    className={`sticky z-20 min-w-[185px] bg-neutral-50 px-3 py-2.5 whitespace-nowrap border-r border-neutral-200 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)] ${
+                      showCol('employeeId') ? 'left-[130px]' : 'left-0'
+                    }`}
+                  >
+                    Employee Name
+                  </th>
+                )}
+                {showCol('designation') && (
+                  <th className="px-3 py-2.5 whitespace-nowrap">Designation</th>
+                )}
+                {showCol('department') && (
+                  <th className="px-3 py-2.5 whitespace-nowrap">Department</th>
+                )}
+                {showCol('contact') && (
+                  <th className="px-3 py-2.5 whitespace-nowrap">Email &amp; Phone</th>
+                )}
+                {showCol('dateOfJoining') && (
+                  <th className="px-3 py-2.5 whitespace-nowrap">Date of Joining</th>
+                )}
+                {showCol('employmentStatus') && (
+                  <th className="px-3 py-2.5 whitespace-nowrap">Employment Status</th>
+                )}
+                {showCol('actions') && (
+                  <th className="sticky right-0 z-20 w-16 bg-neutral-50 px-3 py-2.5 text-right border-l border-neutral-200 shadow-[-2px_0_4px_-2px_rgba(0,0,0,0.06)]">
+                    Actions
+                  </th>
+                )}
               </tr>
             </thead>
             <tbody className="divide-y divide-neutral-200 text-xs">
@@ -518,14 +542,18 @@ export const MasterEmployeePage: React.FC = () => {
                   const hasResignation = Boolean(emp.resignation);
 
                   return (
-                    <tr key={emp.id} className="hover:bg-neutral-50/80">
+                    <tr key={emp.id} className="group hover:bg-neutral-50">
                       {showCol('employeeId') && (
-                        <td className="px-3 py-2.5 font-medium text-neutral-900 whitespace-nowrap">
+                        <td className="sticky left-0 z-10 w-[130px] min-w-[130px] bg-white group-hover:bg-neutral-50 px-3 py-2.5 font-medium text-neutral-900 whitespace-nowrap">
                           {emp.employeeId}
                         </td>
                       )}
                       {showCol('name') && (
-                        <td className="px-3 py-2.5 whitespace-nowrap">
+                        <td
+                          className={`sticky z-10 min-w-[185px] bg-white group-hover:bg-neutral-50 px-3 py-2.5 whitespace-nowrap border-r border-neutral-200 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)] ${
+                            showCol('employeeId') ? 'left-[130px]' : 'left-0'
+                          }`}
+                        >
                           <div className="flex items-center gap-1.5">
                             <button
                               type="button"
@@ -599,7 +627,7 @@ export const MasterEmployeePage: React.FC = () => {
                         </td>
                       )}
                       {showCol('actions') && (
-                        <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                        <td className="sticky right-0 z-10 w-16 bg-white group-hover:bg-neutral-50 px-3 py-2.5 text-right whitespace-nowrap border-l border-neutral-200 shadow-[-2px_0_4px_-2px_rgba(0,0,0,0.06)]">
                           <ActionMenu
                             ariaLabel={`Actions for ${getFullName(emp)}`}
                             items={[
@@ -656,179 +684,10 @@ export const MasterEmployeePage: React.FC = () => {
       </div>
 
       {/* Employee Complete Profile Drawer */}
-      <Drawer
-        open={Boolean(profileEmployee)}
+      <EmployeeProfileDrawer
+        employee={profileEmployee}
         onClose={() => setProfileEmployeeId(null)}
-        title={profileEmployee ? getFullName(profileEmployee) : 'Employee Profile'}
-        subtitle={
-          profileEmployee
-            ? `${profileEmployee.employeeId} — ${profileEmployee.designation} (${profileEmployee.department})`
-            : undefined
-        }
-        widthClass="max-w-2xl"
-        footer={
-          <button
-            type="button"
-            onClick={() => setProfileEmployeeId(null)}
-            className="rounded border border-neutral-300 bg-white px-3.5 py-1.5 text-xs font-medium text-neutral-800 hover:bg-neutral-100"
-          >
-            Close
-          </button>
-        }
-      >
-        {profileEmployee && (
-          <div className="space-y-5">
-            <section className="rounded border border-neutral-200 bg-white p-4">
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-neutral-700 border-b border-neutral-100 pb-2 mb-3">
-                Personal Information
-              </h3>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                {renderInfoRow('Full Name', `${profileEmployee.salutation} ${getFullName(profileEmployee)}`)}
-                {renderInfoRow("Father's Name", profileEmployee.fatherName)}
-                {renderInfoRow('Date of Birth', formatDate(profileEmployee.dateOfBirth))}
-                {renderInfoRow('Gender', profileEmployee.gender)}
-                {renderInfoRow('PAN Number', profileEmployee.panNumber)}
-              </div>
-            </section>
-
-            <section className="rounded border border-neutral-200 bg-white p-4">
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-neutral-700 border-b border-neutral-100 pb-2 mb-3">
-                Contact Information
-              </h3>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {renderInfoRow('Email Address', profileEmployee.email)}
-                {renderInfoRow('Phone Number', profileEmployee.phone)}
-              </div>
-            </section>
-
-            <section className="rounded border border-neutral-200 bg-white p-4">
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-neutral-700 border-b border-neutral-100 pb-2 mb-3">
-                Employment Details
-              </h3>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                {renderInfoRow('Employee ID', profileEmployee.employeeId)}
-                {renderInfoRow('Designation', profileEmployee.designation)}
-                {renderInfoRow('Department', profileEmployee.department)}
-                {renderInfoRow('Date of Joining', formatDate(profileEmployee.dateOfJoining))}
-                {renderInfoRow('Employment Status', profileEmployee.employmentStatus)}
-                {renderInfoRow('Employment Type', profileEmployee.employmentType)}
-                {renderInfoRow('Reporting Manager', profileEmployee.reportingManager)}
-                {renderInfoRow('Work Location', profileEmployee.workLocation)}
-              </div>
-            </section>
-
-            <section className="rounded border border-neutral-200 bg-white p-4">
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-neutral-700 border-b border-neutral-100 pb-2 mb-3">
-                Address Details
-              </h3>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                {renderInfoRow('Address Line 1', profileEmployee.addressLine1)}
-                {renderInfoRow('Address Line 2', profileEmployee.addressLine2)}
-                {renderInfoRow('City', profileEmployee.city)}
-                {renderInfoRow('State', profileEmployee.state)}
-                {renderInfoRow('PIN Code', profileEmployee.pinCode)}
-              </div>
-            </section>
-
-            <section className="rounded border border-neutral-200 bg-white p-4">
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-neutral-700 border-b border-neutral-100 pb-2 mb-3">
-                Bank Details
-              </h3>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                {renderInfoRow('Bank Name', profileEmployee.bankName)}
-                {renderInfoRow('Account Number', profileEmployee.accountNumber)}
-                {renderInfoRow('IFSC Code', profileEmployee.ifscCode)}
-              </div>
-            </section>
-
-            <section className="rounded border border-neutral-200 bg-white p-4">
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-neutral-700 border-b border-neutral-100 pb-2 mb-3">
-                Salary Details
-              </h3>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                {renderInfoRow('Annual CTC', formatINR(profileEmployee.annualCtc))}
-                {renderInfoRow('Monthly Gross', formatINR(profileEmployee.monthlyGross))}
-                {renderInfoRow('Basic Salary', formatINR(profileEmployee.basicSalary))}
-                {renderInfoRow('HRA', formatINR(profileEmployee.hra))}
-                {renderInfoRow('Special Allowance', formatINR(profileEmployee.specialAllowance))}
-                <div className="col-span-2 sm:col-span-3">
-                  {renderInfoRow('Annual CTC in Words', profileEmployee.annualCtcWords)}
-                </div>
-              </div>
-            </section>
-
-            <section className="rounded border border-neutral-200 bg-white p-4">
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-neutral-700 border-b border-neutral-100 pb-2 mb-3">
-                Documents and Letters
-              </h3>
-              {profileEmployee.documents.length === 0 ? (
-                <p className="text-xs text-neutral-500">No documents attached.</p>
-              ) : (
-                <div className="divide-y divide-neutral-100">
-                  {profileEmployee.documents.map((doc) => (
-                    <div
-                      key={doc.id}
-                      className="flex items-center justify-between py-2 gap-3"
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <FileText className="w-4 h-4 text-blue-600 shrink-0" />
-                        <div className="min-w-0">
-                          <div className="text-xs font-medium text-neutral-900 truncate">
-                            {doc.name}
-                          </div>
-                          <div className="text-[11px] text-neutral-500">
-                            {doc.type} · {formatDate(doc.uploadedAt)}
-                          </div>
-                        </div>
-                      </div>
-                      {doc.offerDocument && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            generateOfferLetterPdf(
-                              {
-                                id: profileEmployee.id,
-                                candidateId: profileEmployee.candidateId || profileEmployee.employeeId,
-                                salutation: profileEmployee.salutation,
-                                firstName: profileEmployee.firstName,
-                                lastName: profileEmployee.lastName,
-                                fatherName: profileEmployee.fatherName,
-                                email: profileEmployee.email,
-                                phone: profileEmployee.phone,
-                                addressLine1: profileEmployee.addressLine1,
-                                addressLine2: profileEmployee.addressLine2,
-                                city: profileEmployee.city,
-                                state: profileEmployee.state,
-                                pinCode: profileEmployee.pinCode,
-                                designation: profileEmployee.designation,
-                                annualCtc: profileEmployee.annualCtc,
-                                annualCtcWords: profileEmployee.annualCtcWords,
-                                dateOfJoining: profileEmployee.dateOfJoining,
-                                offerLetterDate: doc.uploadedAt.split('T')[0],
-                                offerNumber: doc.offerDocument!.offerNumber,
-                                status: 'Accepted',
-                                generatedOffer: doc.offerDocument!,
-                                createdAt: profileEmployee.createdAt,
-                                updatedAt: profileEmployee.updatedAt,
-                              },
-                              true,
-                            );
-                            pushToast('success', 'PDF Downloaded', `${doc.name} downloaded.`);
-                          }}
-                          className="inline-flex items-center gap-1 rounded border border-neutral-300 bg-white px-2 py-1 text-[11px] font-medium text-neutral-800 hover:bg-neutral-50 shrink-0"
-                        >
-                          <Download className="w-3 h-3" />
-                          Download
-                        </button>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </section>
-          </div>
-        )}
-      </Drawer>
+      />
 
       {/* Birthday Alert Dialog */}
       {birthdayEmployee && (

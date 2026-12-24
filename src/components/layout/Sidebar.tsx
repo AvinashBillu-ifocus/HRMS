@@ -1,6 +1,6 @@
 import React from 'react';
 import { NavLink } from 'react-router-dom';
-import { FileText, UserCheck, Users, X } from 'lucide-react';
+import { Building2, ClipboardList, FileText, UserCheck, Users, X } from 'lucide-react';
 
 interface SidebarProps {
   mobileOpen: boolean;
@@ -11,6 +11,8 @@ const NAV_ITEMS = [
   { to: '/offered-candidates', label: 'Offered Candidates', icon: FileText },
   { to: '/candidate-join', label: 'Candidate Join', icon: UserCheck },
   { to: '/master-employee', label: 'Master Employee', icon: Users },
+  { to: '/clients', label: 'Clients', icon: Building2 },
+  { to: '/po', label: 'PO', icon: ClipboardList },
 ];
 
 export const Sidebar: React.FC<SidebarProps> = ({ mobileOpen, onCloseMobile }) => {

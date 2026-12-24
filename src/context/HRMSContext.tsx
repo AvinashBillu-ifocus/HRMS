@@ -2,6 +2,8 @@ import React, { createContext, useCallback, useContext, useEffect, useState } fr
 import type {
   ActivityHistoryEntry,
   CandidateFormData,
+  Client,
+  ClientFormData,
   EmployeeChangeRequest,
   EmployeeDocument,
   HRMSState,
@@ -9,6 +11,10 @@ import type {
   MasterEmployee,
   OfferLetterDraft,
   OfferedCandidate,
+  POFormData,
+  POReminderHistoryEntry,
+  POReminderThreshold,
+  PurchaseOrder,
   SimulatedEmailLog,
   StoredFileRef,
   ToastMessage,
@@ -16,8 +22,11 @@ import type {
 import { deleteFileFromStore } from '../services/fileStore';
 import {
   generateCandidateId,
+  generateClientId,
   generateEmployeeId,
   generateOfferNumber,
+  generatePOId,
+  generatePONumber,
   loadHRMSState,
   saveHRMSState,
 } from '../services/storageService';
@@ -85,6 +94,28 @@ interface HRMSContextValue {
   sendEmployeeReminder: (empId: string, subject: string, body: string) => { success: boolean; error?: string };
   reviewChangeRequest: (requestId: string, decision: 'Approved' | 'Rejected') => void;
   getPendingChangeRequestForEmployee: (employeeId: string) => EmployeeChangeRequest | undefined;
+  nextClientIdPreview: string;
+  addClient: (form: ClientFormData) => { success: boolean; client?: Client; error?: string };
+  updateClient: (id: string, form: ClientFormData) => { success: boolean; error?: string };
+  toggleClientStatus: (id: string) => void;
+  nextPOIdPreview: string;
+  nextPONumberPreview: string;
+  addPurchaseOrder: (form: POFormData) => { success: boolean; po?: PurchaseOrder; error?: string };
+  updatePurchaseOrder: (id: string, form: POFormData) => { success: boolean; error?: string };
+  uploadPODocument: (poId: string, fileRef: StoredFileRef) => void;
+  markPORenewalInProgress: (
+    poId: string,
+    allocationId?: string,
+    thresholdDays?: POReminderThreshold,
+  ) => void;
+  recordPOReminderTriggered: (
+    entries: Omit<POReminderHistoryEntry, 'id' | 'triggeredAt'>[],
+  ) => void;
+  dismissPOReminder: (
+    poId: string,
+    allocationId: string,
+    thresholdDays: POReminderThreshold,
+  ) => void;
 }
 
 const HRMSContext = createContext<HRMSContextValue | undefined>(undefined);
@@ -1615,7 +1646,533 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [state.changeRequests],
   );
 
+  // ---------------- Client Management ----------------
+
+  const resolveUniqueClientId = useCallback(
+    (startSeq: number, existingClients: Client[]): { clientId: string; nextSeq: number } => {
+      let seq = startSeq;
+      let candidate = generateClientId(seq);
+      const existingIds = new Set(existingClients.map((c) => c.clientId));
+      while (existingIds.has(candidate)) {
+        seq += 1;
+        candidate = generateClientId(seq);
+      }
+      return { clientId: candidate, nextSeq: seq + 1 };
+    },
+    [],
+  );
+
+  const addClient = useCallback(
+    (form: ClientFormData): { success: boolean; client?: Client; error?: string } => {
+      const normalizedName = form.clientName.trim().toLowerCase();
+      const normalizedGst = form.gstNo.trim().toUpperCase();
+
+      const duplicateName = state.clients.find(
+        (c) => c.clientName.trim().toLowerCase() === normalizedName,
+      );
+      if (duplicateName) {
+        const msg = `Client "${duplicateName.clientName}" already exists (${duplicateName.clientId}).`;
+        pushToast('error', 'Duplicate Client', msg);
+        return { success: false, error: msg };
+      }
+
+      if (normalizedGst) {
+        const duplicateGst = state.clients.find(
+          (c) => c.gstNo.trim().toUpperCase() === normalizedGst,
+        );
+        if (duplicateGst) {
+          const msg = `GST No. ${normalizedGst} is already registered to ${duplicateGst.clientName}.`;
+          pushToast('error', 'Duplicate GST No.', msg);
+          return { success: false, error: msg };
+        }
+      }
+
+      const nowIso = new Date().toISOString();
+      const { clientId, nextSeq } = resolveUniqueClientId(
+        state.counters.clientSeq ?? 1,
+        state.clients,
+      );
+
+      const newClient: Client = {
+        id: `clt-${Date.now()}`,
+        clientId,
+        clientName: form.clientName.trim(),
+        location: form.location.trim(),
+        agreementStartDate: form.agreementStartDate,
+        agreementEndDate: form.agreementEndDate,
+        contactPerson: form.contactPerson.trim(),
+        email: form.email.trim(),
+        gstNo: normalizedGst,
+        status: form.status,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      setState((prev) => ({
+        ...prev,
+        clients: [newClient, ...prev.clients],
+        counters: {
+          ...prev.counters,
+          clientSeq: nextSeq,
+        },
+      }));
+
+      pushToast(
+        'success',
+        'Client Added',
+        `${newClient.clientName} (${newClient.clientId}) has been saved.`,
+      );
+      return { success: true, client: newClient };
+    },
+    [state.clients, state.counters.clientSeq, resolveUniqueClientId, pushToast],
+  );
+
+  const updateClient = useCallback(
+    (id: string, form: ClientFormData): { success: boolean; error?: string } => {
+      const normalizedName = form.clientName.trim().toLowerCase();
+      const normalizedGst = form.gstNo.trim().toUpperCase();
+
+      const duplicateName = state.clients.find(
+        (c) => c.id !== id && c.clientName.trim().toLowerCase() === normalizedName,
+      );
+      if (duplicateName) {
+        const msg = `Another client named "${duplicateName.clientName}" already exists (${duplicateName.clientId}).`;
+        pushToast('error', 'Duplicate Client', msg);
+        return { success: false, error: msg };
+      }
+
+      if (normalizedGst) {
+        const duplicateGst = state.clients.find(
+          (c) => c.id !== id && c.gstNo.trim().toUpperCase() === normalizedGst,
+        );
+        if (duplicateGst) {
+          const msg = `GST No. ${normalizedGst} is already registered to ${duplicateGst.clientName}.`;
+          pushToast('error', 'Duplicate GST No.', msg);
+          return { success: false, error: msg };
+        }
+      }
+
+      const nowIso = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        clients: prev.clients.map((c) =>
+          c.id === id
+            ? {
+                ...c,
+                clientName: form.clientName.trim(),
+                location: form.location.trim(),
+                agreementStartDate: form.agreementStartDate,
+                agreementEndDate: form.agreementEndDate,
+                contactPerson: form.contactPerson.trim(),
+                email: form.email.trim(),
+                gstNo: normalizedGst,
+                status: form.status,
+                updatedAt: nowIso,
+              }
+            : c,
+        ),
+      }));
+
+      pushToast('success', 'Client Updated', `${form.clientName.trim()} details have been saved.`);
+      return { success: true };
+    },
+    [state.clients, pushToast],
+  );
+
+  const toggleClientStatus = useCallback(
+    (id: string) => {
+      const target = state.clients.find((c) => c.id === id);
+      if (!target) return;
+      const nextStatus = target.status === 'Active' ? 'Inactive' : 'Active';
+      const nowIso = new Date().toISOString();
+
+      setState((prev) => ({
+        ...prev,
+        clients: prev.clients.map((c) =>
+          c.id === id ? { ...c, status: nextStatus, updatedAt: nowIso } : c,
+        ),
+      }));
+
+      pushToast(
+        'success',
+        `Client ${nextStatus === 'Active' ? 'Activated' : 'Deactivated'}`,
+        `${target.clientName} (${target.clientId}) is now ${nextStatus}.`,
+      );
+    },
+    [state.clients, pushToast],
+  );
+
   const nextCandidateIdPreview = generateCandidateId(state.counters.candidateSeq);
+  const nextClientIdPreview = resolveUniqueClientId(
+    state.counters.clientSeq ?? 1,
+    state.clients,
+  ).clientId;
+
+  // ---------------- Purchase Order (PO) Management ----------------
+
+  const resolveUniquePONumber = useCallback(
+    (startSeq: number, existingPOs: PurchaseOrder[]): { poNumber: string; nextSeq: number } => {
+      let seq = startSeq;
+      let candidate = generatePONumber(seq);
+      const existingNums = new Set(existingPOs.map((p) => p.poNumber.toUpperCase()));
+      while (existingNums.has(candidate.toUpperCase())) {
+        seq += 1;
+        candidate = generatePONumber(seq);
+      }
+      return { poNumber: candidate, nextSeq: seq + 1 };
+    },
+    [],
+  );
+
+  const buildAllocations = useCallback(
+    (form: POFormData) =>
+      form.allocations.map((alloc, idx) => {
+        const emp = state.masterEmployees.find((e) => e.id === alloc.employeeRecordId);
+        return {
+          id: alloc.id || `poa-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+          employeeRecordId: alloc.employeeRecordId,
+          employeeId: emp?.employeeId || '',
+          employeeName: emp ? getFullName(emp) : 'Unknown Employee',
+          poStartDate: alloc.poStartDate || form.poStartDate,
+          poEndDate: alloc.poEndDate || form.poEndDate,
+          billRate: alloc.billRate.trim(),
+          reportingManager: alloc.reportingManager.trim() || emp?.reportingManager || '',
+          remarks: alloc.remarks.trim(),
+        };
+      }),
+    [state.masterEmployees],
+  );
+
+  const addPurchaseOrder = useCallback(
+    (form: POFormData): { success: boolean; po?: PurchaseOrder; error?: string } => {
+      const normalizedPoNum = form.poNumber.trim().toUpperCase();
+      if (
+        state.purchaseOrders.some((p) => p.poNumber.trim().toUpperCase() === normalizedPoNum)
+      ) {
+        const msg = `PO Number "${form.poNumber.trim()}" already exists.`;
+        pushToast('error', 'Duplicate PO Number', msg);
+        return { success: false, error: msg };
+      }
+
+      const client = state.clients.find((c) => c.clientId === form.clientId);
+      if (!client) {
+        const msg = 'Please select a valid client.';
+        pushToast('error', 'Invalid Client', msg);
+        return { success: false, error: msg };
+      }
+
+      if (form.poType === 'Single' && form.allocations.length !== 1) {
+        const msg = 'Single PO must have exactly one allocated employee.';
+        pushToast('error', 'Invalid Allocation', msg);
+        return { success: false, error: msg };
+      }
+
+      if (form.poType === 'Group' && form.allocations.length === 0) {
+        const msg = 'Group PO must have at least one allocated employee.';
+        pushToast('error', 'Invalid Allocation', msg);
+        return { success: false, error: msg };
+      }
+
+      const nowIso = new Date().toISOString();
+      const { poNumber: autoPoNum, nextSeq } = resolveUniquePONumber(
+        state.counters.poSeq ?? state.purchaseOrders.length + 1,
+        state.purchaseOrders,
+      );
+      const poIdSeq = state.counters.poSeq ?? state.purchaseOrders.length + 1;
+      const resolvedPoId = form.poId.trim() || generatePOId(poIdSeq);
+      const parsedAmount = Number(String(form.amount || '').replace(/,/g, ''));
+
+      const newPO: PurchaseOrder = {
+        id: `po-${Date.now()}`,
+        poId: resolvedPoId,
+        poNumber: form.poNumber.trim() || autoPoNum,
+        poType: form.poType,
+        clientId: client.clientId,
+        clientName: client.clientName,
+        project: form.project.trim() || `${client.clientName} Staffing`,
+        poStartDate: form.poStartDate,
+        poEndDate: form.poEndDate,
+        amount: Number.isFinite(parsedAmount) && parsedAmount > 0 ? parsedAmount : 0,
+        status: form.status,
+        allocations: buildAllocations(form),
+        documents: [],
+        history: [
+          createHistoryEntry(
+            'PO created',
+            `${form.poType} PO created for ${client.clientName} with ${form.allocations.length} allocated employee(s).`,
+            nowIso,
+          ),
+        ],
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      setState((prev) => ({
+        ...prev,
+        purchaseOrders: [newPO, ...prev.purchaseOrders],
+        counters: {
+          ...prev.counters,
+          poSeq: nextSeq,
+        },
+      }));
+
+      pushToast(
+        'success',
+        'PO Created',
+        `${newPO.poNumber} (${newPO.poType} PO) for ${newPO.clientName} has been saved.`,
+      );
+      return { success: true, po: newPO };
+    },
+    [
+      state.purchaseOrders,
+      state.clients,
+      state.counters.poSeq,
+      resolveUniquePONumber,
+      buildAllocations,
+      pushToast,
+    ],
+  );
+
+  const updatePurchaseOrder = useCallback(
+    (id: string, form: POFormData): { success: boolean; error?: string } => {
+      const normalizedPoNum = form.poNumber.trim().toUpperCase();
+      if (
+        state.purchaseOrders.some(
+          (p) => p.id !== id && p.poNumber.trim().toUpperCase() === normalizedPoNum,
+        )
+      ) {
+        const msg = `Another PO with number "${form.poNumber.trim()}" already exists.`;
+        pushToast('error', 'Duplicate PO Number', msg);
+        return { success: false, error: msg };
+      }
+
+      const client = state.clients.find((c) => c.clientId === form.clientId);
+      if (!client) {
+        const msg = 'Please select a valid client.';
+        pushToast('error', 'Invalid Client', msg);
+        return { success: false, error: msg };
+      }
+
+      const nowIso = new Date().toISOString();
+      const parsedAmount = Number(String(form.amount || '').replace(/,/g, ''));
+      setState((prev) => ({
+        ...prev,
+        purchaseOrders: prev.purchaseOrders.map((p) =>
+          p.id === id
+            ? {
+                ...p,
+                poId: form.poId.trim() || p.poId,
+                poNumber: form.poNumber.trim(),
+                poType: form.poType,
+                clientId: client.clientId,
+                clientName: client.clientName,
+                project: form.project.trim() || p.project,
+                poStartDate: form.poStartDate,
+                poEndDate: form.poEndDate,
+                amount: Number.isFinite(parsedAmount) ? parsedAmount : p.amount,
+                status: form.status,
+                allocations: buildAllocations(form),
+                history: [
+                  ...(p.history || []),
+                  createHistoryEntry(
+                    'PO updated',
+                    `Updated ${form.poType} PO details (${form.allocations.length} employee allocation(s)).`,
+                    nowIso,
+                  ),
+                ],
+                updatedAt: nowIso,
+              }
+            : p,
+        ),
+      }));
+
+      pushToast('success', 'PO Updated', `${form.poNumber.trim()} has been updated.`);
+      return { success: true };
+    },
+    [state.purchaseOrders, state.clients, buildAllocations, pushToast],
+  );
+
+  const uploadPODocument = useCallback(
+    (poId: string, fileRef: StoredFileRef) => {
+      const target = state.purchaseOrders.find((p) => p.id === poId);
+      if (!target) return;
+      const nowIso = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        purchaseOrders: prev.purchaseOrders.map((p) =>
+          p.id === poId
+            ? {
+                ...p,
+                documents: [
+                  {
+                    id: `podoc-${Date.now()}`,
+                    name: fileRef.fileName,
+                    fileId: fileRef.fileId,
+                    mimeType: fileRef.mimeType,
+                    size: fileRef.size,
+                    uploadedAt: nowIso,
+                  },
+                  ...(p.documents || []),
+                ],
+                history: [
+                  ...(p.history || []),
+                  createHistoryEntry(
+                    'PO document uploaded',
+                    `Uploaded "${fileRef.fileName}".`,
+                    nowIso,
+                  ),
+                ],
+                updatedAt: nowIso,
+              }
+            : p,
+        ),
+      }));
+      pushToast(
+        'success',
+        'PO Document Uploaded',
+        `${fileRef.fileName} attached to ${target.poNumber}.`,
+      );
+    },
+    [state.purchaseOrders, pushToast],
+  );
+
+  const markPORenewalInProgress = useCallback(
+    (poId: string, allocationId?: string, thresholdDays?: POReminderThreshold) => {
+      const target = state.purchaseOrders.find((p) => p.id === poId);
+      if (!target) return;
+      const nowIso = new Date().toISOString();
+
+      setState((prev) => {
+        const updatedPOs = prev.purchaseOrders.map((p) =>
+          p.id === poId
+            ? {
+                ...p,
+                status: 'Renewal In Progress' as const,
+                history: [
+                  ...(p.history || []),
+                  createHistoryEntry(
+                    'Renewal marked in progress',
+                    'PO status updated to Renewal In Progress.',
+                    nowIso,
+                  ),
+                ],
+                updatedAt: nowIso,
+              }
+            : p,
+        );
+
+        const newHistoryEntries: POReminderHistoryEntry[] = [];
+        const targets = allocationId
+          ? target.allocations.filter((a) => a.id === allocationId)
+          : target.allocations;
+
+        targets.forEach((alloc) => {
+          newHistoryEntries.push({
+            id: `porem-${Date.now()}-${alloc.id}-${Math.random().toString(36).slice(2, 6)}`,
+            poId,
+            poNumber: target.poNumber,
+            allocationId: alloc.id,
+            employeeId: alloc.employeeId,
+            thresholdDays: thresholdDays ?? 30,
+            action: 'Renewal In Progress',
+            triggeredAt: nowIso,
+            dismissedAt: nowIso,
+          });
+        });
+
+        return {
+          ...prev,
+          purchaseOrders: updatedPOs,
+          poReminderHistory: [...newHistoryEntries, ...prev.poReminderHistory],
+        };
+      });
+
+      pushToast(
+        'success',
+        'Renewal Marked In Progress',
+        `${target.poNumber} (${target.clientName}) marked as Renewal In Progress.`,
+      );
+    },
+    [state.purchaseOrders, pushToast],
+  );
+
+  const recordPOReminderTriggered = useCallback(
+    (entries: Omit<POReminderHistoryEntry, 'id' | 'triggeredAt'>[]) => {
+      if (entries.length === 0) return;
+      const nowIso = new Date().toISOString();
+      setState((prev) => {
+        const toAdd: POReminderHistoryEntry[] = [];
+        for (const item of entries) {
+          const alreadyLogged = prev.poReminderHistory.some(
+            (h) =>
+              h.poId === item.poId &&
+              h.allocationId === item.allocationId &&
+              h.thresholdDays === item.thresholdDays &&
+              h.action === 'Triggered',
+          );
+          if (!alreadyLogged) {
+            toAdd.push({
+              ...item,
+              id: `porem-${Date.now()}-${item.allocationId}-${Math.random().toString(36).slice(2, 6)}`,
+              triggeredAt: nowIso,
+            });
+          }
+        }
+        if (toAdd.length === 0) return prev;
+        return {
+          ...prev,
+          poReminderHistory: [...toAdd, ...prev.poReminderHistory],
+        };
+      });
+    },
+    [],
+  );
+
+  const dismissPOReminder = useCallback(
+    (poId: string, allocationId: string, thresholdDays: POReminderThreshold) => {
+      const target = state.purchaseOrders.find((p) => p.id === poId);
+      const alloc = target?.allocations.find((a) => a.id === allocationId);
+      const nowIso = new Date().toISOString();
+
+      setState((prev) => {
+        const alreadyDismissed = prev.poReminderHistory.some(
+          (h) =>
+            h.poId === poId &&
+            h.allocationId === allocationId &&
+            h.thresholdDays === thresholdDays &&
+            (h.action === 'Dismissed' || h.action === 'Renewal In Progress'),
+        );
+        if (alreadyDismissed) return prev;
+        return {
+          ...prev,
+          poReminderHistory: [
+            {
+              id: `porem-${Date.now()}-${allocationId}-${Math.random().toString(36).slice(2, 6)}`,
+              poId,
+              poNumber: target?.poNumber || '',
+              allocationId,
+              employeeId: alloc?.employeeId || '',
+              thresholdDays,
+              action: 'Dismissed',
+              triggeredAt: nowIso,
+              dismissedAt: nowIso,
+            },
+            ...prev.poReminderHistory,
+          ],
+        };
+      });
+    },
+    [state.purchaseOrders],
+  );
+
+  const nextPOIdPreview = generatePOId(
+    state.counters.poSeq ?? state.purchaseOrders.length + 1,
+  );
+
+  const nextPONumberPreview = resolveUniquePONumber(
+    state.counters.poSeq ?? state.purchaseOrders.length + 1,
+    state.purchaseOrders,
+  ).poNumber;
 
   return (
     <HRMSContext.Provider
@@ -1653,6 +2210,18 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         sendEmployeeReminder,
         reviewChangeRequest,
         getPendingChangeRequestForEmployee,
+        nextClientIdPreview,
+        addClient,
+        updateClient,
+        toggleClientStatus,
+        nextPOIdPreview,
+        nextPONumberPreview,
+        addPurchaseOrder,
+        updatePurchaseOrder,
+        uploadPODocument,
+        markPORenewalInProgress,
+        recordPOReminderTriggered,
+        dismissPOReminder,
       }}
     >
       {children}
