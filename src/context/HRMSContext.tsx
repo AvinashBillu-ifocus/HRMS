@@ -1,0 +1,1602 @@
+import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import type {
+  ActivityHistoryEntry,
+  CandidateFormData,
+  EmployeeChangeRequest,
+  EmployeeDocument,
+  HRMSState,
+  JoiningCandidate,
+  MasterEmployee,
+  OfferedCandidate,
+  SimulatedEmailLog,
+  StoredFileRef,
+  ToastMessage,
+} from '../types/hrms';
+import { deleteFileFromStore } from '../services/fileStore';
+import {
+  generateCandidateId,
+  generateEmployeeId,
+  generateOfferNumber,
+  loadHRMSState,
+  saveHRMSState,
+} from '../services/storageService';
+import { convertAmountToIndianWords } from '../utils/numberToWords';
+import { getFullName, isOfferReminderDue } from '../utils/formatters';
+import {
+  buildDocumentsRequestEmail,
+  buildEmploymentLetterEmailContent,
+  buildOfferEmailContent,
+  buildReminderEmailContent,
+  populateEmploymentLetterTemplate,
+  populateOfferTemplate,
+  REQUIRED_ONBOARDING_FORMS,
+} from '../templates/offerLetterTemplate';
+import {
+  generateEmploymentLetterPdf,
+  generateOfferLetterPdf,
+} from '../services/pdfService';
+
+interface CandidateResponseResult {
+  success: boolean;
+  alreadyResponded?: boolean;
+  status?: 'Accepted' | 'Rejected';
+  error?: string;
+}
+
+interface HRMSContextValue {
+  state: HRMSState;
+  toasts: ToastMessage[];
+  dismissToast: (id: string) => void;
+  pushToast: (type: ToastMessage['type'], title: string, description?: string) => void;
+  nextCandidateIdPreview: string;
+  addOfferedCandidate: (form: CandidateFormData) => OfferedCandidate;
+  updateOfferedCandidate: (id: string, form: CandidateFormData) => { invalidatedOffer: boolean };
+  deleteOfferedCandidate: (id: string) => void;
+  generateOfferForCandidate: (id: string) => { success: boolean; error?: string };
+  sendOfferForCandidate: (id: string) => { success: boolean; responseUrl?: string; error?: string };
+  sendOfferReminder: (id: string) => { success: boolean; error?: string };
+  submitCandidateOfferResponse: (
+    token: string,
+    decision: 'Accepted' | 'Rejected',
+  ) => CandidateResponseResult;
+  updateJoiningDoj: (id: string, newDoj: string) => { invalidatedEmploymentLetter: boolean };
+  updateJoiningCandidate: (id: string, form: CandidateFormData) => void;
+  uploadJoiningDocument: (candidateId: string, docId: string, fileName: string) => void;
+  addHrJoiningAttachment: (candidateId: string, label: string, fileRef: StoredFileRef) => void;
+  replaceHrJoiningAttachment: (candidateId: string, docId: string, fileRef: StoredFileRef) => void;
+  removeHrJoiningAttachment: (candidateId: string, docId: string) => void;
+  submitCandidateDocuments: (
+    token: string,
+    submittedByDocId: Record<string, StoredFileRef>,
+    additionalDocs: { label: string; fileRef: StoredFileRef }[],
+  ) => { success: boolean; error?: string };
+  verifyJoiningDocument: (candidateId: string, docId: string) => void;
+  requestDocumentCorrection: (candidateId: string, docId: string, reason: string) => void;
+  sendJoiningReminder: (id: string, subject: string, body: string) => { success: boolean; error?: string };
+  sendDocumentsRequestEmail: (id: string, subject: string, body: string, selectedDocIds?: string[]) => { success: boolean; error?: string };
+  confirmDocumentsReceived: (id: string, verifiedDocIds: string[]) => { success: boolean; error?: string };
+  generateEmploymentLetter: (id: string) => { success: boolean; error?: string };
+  sendEmploymentLetter: (id: string) => { success: boolean; error?: string };
+  markCandidateJoined: (id: string) => { success: boolean; employeeId?: string; error?: string };
+  updateMasterEmployee: (id: string, patch: Partial<MasterEmployee>) => void;
+  uploadMasterEmployeeDocument: (empId: string, name: string, type: string) => void;
+  sendEmployeeReminder: (empId: string, subject: string, body: string) => { success: boolean; error?: string };
+  reviewChangeRequest: (requestId: string, decision: 'Approved' | 'Rejected') => void;
+  getPendingChangeRequestForEmployee: (employeeId: string) => EmployeeChangeRequest | undefined;
+}
+
+const HRMSContext = createContext<HRMSContextValue | undefined>(undefined);
+
+function createHistoryEntry(action: string, description?: string, timestamp?: string): ActivityHistoryEntry {
+  return {
+    id: `hist-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    action,
+    description,
+    timestamp: timestamp || new Date().toISOString(),
+  };
+}
+
+function createResponseToken(candidateId: string): string {
+  const rand = Math.random().toString(36).slice(2, 8);
+  return `tok-${candidateId.toLowerCase()}-${rand}`;
+}
+
+export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [state, setState] = useState<HRMSState>(() => loadHRMSState());
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const pushToast = useCallback(
+    (type: ToastMessage['type'], title: string, description?: string) => {
+      const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      setToasts((prev) => [...prev.slice(-3), { id, type, title, description }]);
+      window.setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, 4500);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    saveHRMSState(state);
+  }, [state]);
+
+  // 24-hour simulated reminder check on load and every 30s while open
+  const checkPendingReminders = useCallback(() => {
+    setState((prev) => {
+      let changed = false;
+      const newLogs: SimulatedEmailLog[] = [];
+      const remindedNames: string[] = [];
+
+      const updatedOffered = prev.offeredCandidates.map((candidate) => {
+        if (
+          candidate.status === 'Awaiting Response' &&
+          isOfferReminderDue(candidate.offerSentAt, candidate.reminderSentAt)
+        ) {
+          changed = true;
+          const nowIso = new Date().toISOString();
+          const emailContent = buildReminderEmailContent(candidate);
+          newLogs.push({
+            id: `mail-rem-${Date.now()}-${candidate.candidateId}`,
+            candidateId: candidate.candidateId,
+            to: candidate.email,
+            subject: emailContent.subject,
+            body: emailContent.body,
+            type: 'reminder',
+            sentAt: nowIso,
+          });
+          remindedNames.push(getFullName(candidate));
+          return {
+            ...candidate,
+            reminderSentAt: nowIso,
+            updatedAt: nowIso,
+          };
+        }
+        return candidate;
+      });
+
+      if (!changed) return prev;
+
+      window.setTimeout(() => {
+        pushToast(
+          'info',
+          'Simulated 24-Hour Reminder Sent',
+          `Pending offer reminder simulated for: ${remindedNames.join(', ')}.`,
+        );
+      }, 300);
+
+      return {
+        ...prev,
+        offeredCandidates: updatedOffered,
+        emailLogs: [...newLogs, ...prev.emailLogs],
+      };
+    });
+  }, [pushToast]);
+
+  useEffect(() => {
+    checkPendingReminders();
+    const interval = window.setInterval(checkPendingReminders, 30000);
+    return () => window.clearInterval(interval);
+  }, [checkPendingReminders]);
+
+  const addOfferedCandidate = useCallback(
+    (form: CandidateFormData): OfferedCandidate => {
+      const ctcValue = Number(form.annualCtc);
+      const nowIso = new Date().toISOString();
+      const candidateId = generateCandidateId(state.counters.candidateSeq);
+      const newCandidate: OfferedCandidate = {
+        id: `can-${Date.now()}`,
+        candidateId,
+        responseToken: createResponseToken(candidateId),
+        salutation: form.salutation,
+        firstName: form.firstName.trim(),
+        lastName: form.lastName.trim(),
+        fatherName: form.fatherName.trim(),
+        email: form.email.trim(),
+        phone: form.phone.trim(),
+        addressLine1: form.addressLine1.trim(),
+        addressLine2: form.addressLine2.trim(),
+        city: form.city.trim(),
+        state: form.state.trim(),
+        pinCode: form.pinCode.trim(),
+        designation: form.designation.trim(),
+        annualCtc: ctcValue,
+        annualCtcWords: convertAmountToIndianWords(ctcValue),
+        dateOfJoining: form.dateOfJoining,
+        offerLetterDate: form.offerLetterDate,
+        offerNumber: generateOfferNumber(state.counters.offerSeq),
+        status: 'Letter Generation',
+        generatedOffer: null,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      setState((prev) => ({
+        ...prev,
+        offeredCandidates: [newCandidate, ...prev.offeredCandidates],
+        counters: {
+          ...prev.counters,
+          candidateSeq: prev.counters.candidateSeq + 1,
+          offerSeq: prev.counters.offerSeq + 1,
+        },
+      }));
+
+      pushToast(
+        'success',
+        'Candidate Added',
+        `${getFullName(newCandidate)} (${newCandidate.candidateId}) has been saved.`,
+      );
+      return newCandidate;
+    },
+    [state.counters.candidateSeq, state.counters.offerSeq, pushToast],
+  );
+
+  const updateOfferedCandidate = useCallback(
+    (id: string, form: CandidateFormData): { invalidatedOffer: boolean } => {
+      let invalidatedOffer = false;
+      const ctcValue = Number(form.annualCtc);
+      const nowIso = new Date().toISOString();
+
+      setState((prev) => {
+        const updated = prev.offeredCandidates.map((c) => {
+          if (c.id !== id) return c;
+          const offerRelevantChanged =
+            c.salutation !== form.salutation ||
+            c.firstName !== form.firstName.trim() ||
+            c.lastName !== form.lastName.trim() ||
+            c.fatherName !== form.fatherName.trim() ||
+            c.addressLine1 !== form.addressLine1.trim() ||
+            c.addressLine2 !== form.addressLine2.trim() ||
+            c.city !== form.city.trim() ||
+            c.state !== form.state.trim() ||
+            c.pinCode !== form.pinCode.trim() ||
+            c.designation !== form.designation.trim() ||
+            c.annualCtc !== ctcValue ||
+            c.dateOfJoining !== form.dateOfJoining ||
+            c.offerLetterDate !== form.offerLetterDate ||
+            c.email !== form.email.trim();
+
+          const shouldInvalidate = Boolean(c.generatedOffer) && offerRelevantChanged;
+          if (shouldInvalidate) invalidatedOffer = true;
+
+          return {
+            ...c,
+            salutation: form.salutation,
+            firstName: form.firstName.trim(),
+            lastName: form.lastName.trim(),
+            fatherName: form.fatherName.trim(),
+            email: form.email.trim(),
+            phone: form.phone.trim(),
+            addressLine1: form.addressLine1.trim(),
+            addressLine2: form.addressLine2.trim(),
+            city: form.city.trim(),
+            state: form.state.trim(),
+            pinCode: form.pinCode.trim(),
+            designation: form.designation.trim(),
+            annualCtc: ctcValue,
+            annualCtcWords: convertAmountToIndianWords(ctcValue),
+            dateOfJoining: form.dateOfJoining,
+            offerLetterDate: form.offerLetterDate,
+            generatedOffer: shouldInvalidate ? null : c.generatedOffer,
+            offerSentAt: shouldInvalidate ? undefined : c.offerSentAt,
+            reminderSentAt: shouldInvalidate ? undefined : c.reminderSentAt,
+            status:
+              shouldInvalidate && c.status === 'Awaiting Response'
+                ? 'Letter Generation'
+                : c.status,
+            updatedAt: nowIso,
+          };
+        });
+        return { ...prev, offeredCandidates: updated };
+      });
+
+      pushToast(
+        'success',
+        'Candidate Updated',
+        invalidatedOffer
+          ? 'Changes saved. Previously generated offer letter was invalidated and must be regenerated.'
+          : 'Candidate details have been updated.',
+      );
+      return { invalidatedOffer };
+    },
+    [pushToast],
+  );
+
+  const deleteOfferedCandidate = useCallback(
+    (id: string) => {
+      const target = state.offeredCandidates.find((c) => c.id === id);
+      if (!target) return;
+
+      setState((prev) => ({
+        ...prev,
+        offeredCandidates: prev.offeredCandidates.filter((c) => c.id !== id),
+        emailLogs: prev.emailLogs.filter(
+          (log) => !(log.candidateId === target.candidateId && log.type === 'reminder'),
+        ),
+      }));
+
+      pushToast(
+        'success',
+        'Candidate Deleted',
+        `${getFullName(target)} and any pending reminders were removed.`,
+      );
+    },
+    [state.offeredCandidates, pushToast],
+  );
+
+  const generateOfferForCandidate = useCallback(
+    (id: string): { success: boolean; error?: string } => {
+      const candidate = state.offeredCandidates.find((c) => c.id === id);
+      if (!candidate) return { success: false, error: 'Candidate not found.' };
+
+      try {
+        const renderedText = populateOfferTemplate(candidate);
+        const fileName = generateOfferLetterPdf(candidate, false);
+        const nowIso = new Date().toISOString();
+
+        setState((prev) => ({
+          ...prev,
+          offeredCandidates: prev.offeredCandidates.map((c) =>
+            c.id === id
+              ? {
+                ...c,
+                status: 'Send',
+                generatedOffer: {
+                  offerNumber: c.offerNumber,
+                  generatedAt: nowIso,
+                  renderedHtml: renderedText,
+                  renderedText,
+                  fileName,
+                },
+                updatedAt: nowIso,
+              }
+              : c,
+          ),
+        }));
+
+        pushToast(
+          'success',
+          'Offer Letter Generated',
+          `Offer letter ready (${fileName}). Status updated to Send.`,
+        );
+        return { success: true };
+      } catch {
+        pushToast('error', 'PDF Generation Failed', 'Unable to generate offer letter PDF.');
+        return { success: false, error: 'PDF generation failed.' };
+      }
+    },
+    [state.offeredCandidates, pushToast],
+  );
+
+  const sendOfferForCandidate = useCallback(
+    (id: string): { success: boolean; responseUrl?: string; error?: string } => {
+      const candidate = state.offeredCandidates.find((c) => c.id === id);
+      if (!candidate) return { success: false, error: 'Candidate not found.' };
+      if (!candidate.generatedOffer) {
+        return { success: false, error: 'Please generate the offer letter before sending.' };
+      }
+      if (candidate.status === 'Awaiting Response' && candidate.offerSentAt) {
+        return { success: false, error: 'Offer letter has already been sent to this candidate.' };
+      }
+
+      const nowIso = new Date().toISOString();
+      const emailContent = buildOfferEmailContent(candidate);
+      const emailLog: SimulatedEmailLog = {
+        id: `mail-off-${Date.now()}`,
+        candidateId: candidate.candidateId,
+        to: candidate.email,
+        subject: emailContent.subject,
+        body: emailContent.body,
+        type: 'offer',
+        sentAt: nowIso,
+        attachments: [candidate.generatedOffer.fileName],
+        responseUrl: emailContent.responseUrl,
+      };
+
+      setState((prev) => ({
+        ...prev,
+        offeredCandidates: prev.offeredCandidates.map((c) =>
+          c.id === id
+            ? {
+              ...c,
+              status: 'Awaiting Response',
+              offerSentAt: nowIso,
+              reminderSentAt: undefined,
+              updatedAt: nowIso,
+            }
+            : c,
+        ),
+        emailLogs: [emailLog, ...prev.emailLogs],
+      }));
+
+      pushToast(
+        'success',
+        'Simulated Offer Email Sent',
+        `Sent to ${candidate.email} with Accept & Reject links. Status set to Awaiting Response.`,
+      );
+      return { success: true, responseUrl: emailContent.responseUrl };
+    },
+    [state.offeredCandidates, pushToast],
+  );
+
+  const sendOfferReminder = useCallback(
+    (id: string): { success: boolean; error?: string } => {
+      const candidate = state.offeredCandidates.find((c) => c.id === id);
+      if (!candidate) return { success: false, error: 'Candidate not found.' };
+      if (candidate.status !== 'Awaiting Response') {
+        return { success: false, error: 'Reminder can only be sent while awaiting response.' };
+      }
+      if (
+        candidate.reminderSentAt &&
+        Date.now() - new Date(candidate.reminderSentAt).getTime() < 60 * 1000
+      ) {
+        pushToast(
+          'info',
+          'Reminder Recently Sent',
+          `A reminder email was just sent to ${candidate.email}. Please wait a minute before sending again.`,
+        );
+        return { success: false, error: 'Reminder recently sent.' };
+      }
+
+      const nowIso = new Date().toISOString();
+      const emailContent = buildReminderEmailContent(candidate);
+      const emailLog: SimulatedEmailLog = {
+        id: `mail-rem-manual-${Date.now()}`,
+        candidateId: candidate.candidateId,
+        to: candidate.email,
+        subject: emailContent.subject,
+        body: emailContent.body,
+        type: 'reminder',
+        sentAt: nowIso,
+        responseUrl: emailContent.responseUrl,
+      };
+
+      setState((prev) => ({
+        ...prev,
+        offeredCandidates: prev.offeredCandidates.map((c) =>
+          c.id === id ? { ...c, reminderSentAt: nowIso, updatedAt: nowIso } : c,
+        ),
+        emailLogs: [emailLog, ...prev.emailLogs],
+      }));
+
+      pushToast(
+        'success',
+        'Simulated Reminder Sent',
+        `Reminder email simulated for ${candidate.email}.`,
+      );
+      return { success: true };
+    },
+    [state.offeredCandidates, pushToast],
+  );
+
+  const submitCandidateOfferResponse = useCallback(
+    (token: string, decision: 'Accepted' | 'Rejected'): CandidateResponseResult => {
+      const alreadyJoined = state.joiningCandidates.find((jc) => jc.responseToken === token);
+      if (alreadyJoined) {
+        return {
+          success: false,
+          alreadyResponded: true,
+          status: 'Accepted',
+          error: 'You have already accepted this offer.',
+        };
+      }
+
+      const candidate = state.offeredCandidates.find((c) => c.responseToken === token);
+      if (!candidate) {
+        return {
+          success: false,
+          error: 'Invalid or expired offer response link.',
+        };
+      }
+
+      if (candidate.status === 'Rejected') {
+        return {
+          success: false,
+          alreadyResponded: true,
+          status: 'Rejected',
+          error: 'You have already rejected this offer.',
+        };
+      }
+
+      if (candidate.status !== 'Awaiting Response') {
+        return {
+          success: false,
+          error: 'This offer has not been sent for response yet.',
+        };
+      }
+
+      const nowIso = new Date().toISOString();
+
+      if (decision === 'Accepted') {
+        setState((prev) => {
+          const duplicateExists = prev.joiningCandidates.some(
+            (jc) => jc.candidateId === candidate.candidateId,
+          );
+          const { status: _ignored, ...rest } = candidate;
+          const joiningEntry: JoiningCandidate = {
+            ...rest,
+            joiningStatus: 'Email for Documents',
+            actualJoiningDate: candidate.dateOfJoining,
+            acceptedAt: nowIso,
+            respondedAt: nowIso,
+            documentsToken: `doc-${candidate.candidateId.toLowerCase()}`,
+            documentChecks: REQUIRED_ONBOARDING_FORMS.map((label, idx) => ({
+              id: `doc-${idx + 1}`,
+              label,
+              verified: false,
+              mandatory: true,
+              status: 'Pending',
+            })),
+            generatedEmploymentLetter: null,
+            history: [
+              ...(candidate.generatedOffer
+                ? [
+                    createHistoryEntry(
+                      'Offer letter generated',
+                      candidate.generatedOffer.fileName,
+                      candidate.generatedOffer.generatedAt,
+                    ),
+                  ]
+                : []),
+              ...(candidate.offerSentAt
+                ? [
+                    createHistoryEntry(
+                      'Offer letter sent',
+                      `Sent to ${candidate.email}`,
+                      candidate.offerSentAt,
+                    ),
+                  ]
+                : []),
+              ...(candidate.reminderSentAt
+                ? [
+                    createHistoryEntry(
+                      'Offer reminder email sent',
+                      `Sent to ${candidate.email}`,
+                      candidate.reminderSentAt,
+                    ),
+                  ]
+                : []),
+              createHistoryEntry('Offer accepted', 'Candidate accepted the offer via response page.', nowIso),
+              createHistoryEntry(
+                'Candidate moved to Candidate Join',
+                'Record transferred from Offered Candidates (Step 1: Email for Documents).',
+                nowIso,
+              ),
+            ],
+            updatedAt: nowIso,
+          };
+
+          return {
+            ...prev,
+            offeredCandidates: prev.offeredCandidates.filter((c) => c.id !== candidate.id),
+            joiningCandidates: duplicateExists
+              ? prev.joiningCandidates
+              : [joiningEntry, ...prev.joiningCandidates],
+            emailLogs: prev.emailLogs.filter(
+              (log) => !(log.candidateId === candidate.candidateId && log.type === 'reminder'),
+            ),
+          };
+        });
+
+        pushToast(
+          'success',
+          'Offer Accepted by Candidate',
+          `${getFullName(candidate)} accepted the offer and moved to Candidate Join.`,
+        );
+        return { success: true, status: 'Accepted' };
+      }
+
+      setState((prev) => ({
+        ...prev,
+        offeredCandidates: prev.offeredCandidates.map((c) =>
+          c.id === candidate.id
+            ? {
+              ...c,
+              status: 'Rejected',
+              respondedAt: nowIso,
+              reminderSentAt: undefined,
+              updatedAt: nowIso,
+            }
+            : c,
+        ),
+        emailLogs: prev.emailLogs.filter(
+          (log) => !(log.candidateId === candidate.candidateId && log.type === 'reminder'),
+        ),
+      }));
+
+      pushToast(
+        'error',
+        'Offer Rejected by Candidate',
+        `${getFullName(candidate)} rejected the offer.`,
+      );
+      return { success: true, status: 'Rejected' };
+    },
+    [state.offeredCandidates, state.joiningCandidates, pushToast],
+  );
+
+  // ---------------- Candidate Join 3-Step Workflow ----------------
+
+  const updateJoiningDoj = useCallback(
+    (id: string, newDoj: string): { invalidatedEmploymentLetter: boolean } => {
+      let invalidated = false;
+      const nowIso = new Date().toISOString();
+
+      setState((prev) => ({
+        ...prev,
+        joiningCandidates: prev.joiningCandidates.map((jc) => {
+          if (jc.id !== id) return jc;
+          const dojChanged = jc.actualJoiningDate !== newDoj;
+          const shouldInvalidate = Boolean(jc.generatedEmploymentLetter) && dojChanged;
+          if (shouldInvalidate) invalidated = true;
+
+          return {
+            ...jc,
+            actualJoiningDate: newDoj,
+            generatedEmploymentLetter: shouldInvalidate ? null : jc.generatedEmploymentLetter,
+            employmentLetterSentAt: shouldInvalidate ? undefined : jc.employmentLetterSentAt,
+            joiningStatus:
+              shouldInvalidate && jc.joiningStatus === 'Awaiting Joining'
+                ? 'Employment Letter'
+                : jc.joiningStatus,
+            history: dojChanged
+              ? [
+                ...(jc.history || []),
+                createHistoryEntry(
+                  'DOJ updated',
+                  `Confirmed DOJ changed to ${newDoj || 'unset'}${shouldInvalidate ? ' (employment letter invalidated)' : ''}.`,
+                  nowIso,
+                ),
+              ]
+              : jc.history,
+            updatedAt: nowIso,
+          };
+        }),
+      }));
+
+      if (invalidated) {
+        pushToast(
+          'info',
+          'DOJ Updated — Regeneration Required',
+          'Employment letter was invalidated because the confirmed DOJ changed.',
+        );
+      }
+      return { invalidatedEmploymentLetter: invalidated };
+    },
+    [pushToast],
+  );
+
+  const updateJoiningCandidate = useCallback(
+    (id: string, form: CandidateFormData) => {
+      const nowIso = new Date().toISOString();
+      const ctcValue = Number(form.annualCtc);
+      setState((prev) => ({
+        ...prev,
+        joiningCandidates: prev.joiningCandidates.map((jc) => {
+          if (jc.id !== id) return jc;
+          const dojChanged = jc.actualJoiningDate !== form.dateOfJoining;
+          const shouldInvalidate = Boolean(jc.generatedEmploymentLetter) && dojChanged;
+          return {
+            ...jc,
+            salutation: form.salutation,
+            firstName: form.firstName.trim(),
+            lastName: form.lastName.trim(),
+            fatherName: form.fatherName.trim(),
+            email: form.email.trim(),
+            phone: form.phone.trim(),
+            addressLine1: form.addressLine1.trim(),
+            addressLine2: form.addressLine2.trim(),
+            city: form.city.trim(),
+            state: form.state.trim(),
+            pinCode: form.pinCode.trim(),
+            designation: form.designation.trim(),
+            annualCtc: ctcValue,
+            annualCtcWords: convertAmountToIndianWords(ctcValue),
+            dateOfJoining: form.dateOfJoining,
+            actualJoiningDate: form.dateOfJoining,
+            offerLetterDate: form.offerLetterDate,
+            generatedEmploymentLetter: shouldInvalidate ? null : jc.generatedEmploymentLetter,
+            employmentLetterSentAt: shouldInvalidate ? undefined : jc.employmentLetterSentAt,
+            history: [
+              ...(jc.history || []),
+              createHistoryEntry('Candidate details updated', 'Candidate record edited from Candidate Join.', nowIso),
+            ],
+            updatedAt: nowIso,
+          };
+        }),
+      }));
+      pushToast('success', 'Candidate Updated', 'Candidate details have been updated.');
+    },
+    [pushToast],
+  );
+
+  const uploadJoiningDocument = useCallback(
+    (candidateId: string, docId: string, fileName: string) => {
+      const nowIso = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        joiningCandidates: prev.joiningCandidates.map((jc) =>
+          jc.id === candidateId
+            ? {
+              ...jc,
+              documentChecks: jc.documentChecks.map((d) =>
+                d.id === docId
+                  ? { ...d, verified: true, status: 'Verified', fileName, uploadedAt: nowIso }
+                  : d,
+              ),
+              history: [
+                ...(jc.history || []),
+                createHistoryEntry('Document uploaded', `Uploaded "${fileName}".`, nowIso),
+              ],
+              updatedAt: nowIso,
+            }
+            : jc,
+        ),
+      }));
+      pushToast('success', 'Document Uploaded', `${fileName} saved (simulated upload).`);
+    },
+    [pushToast],
+  );
+
+  const addHrJoiningAttachment = useCallback(
+    (candidateId: string, label: string, fileRef: StoredFileRef) => {
+      const nowIso = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        joiningCandidates: prev.joiningCandidates.map((jc) =>
+          jc.id === candidateId
+            ? {
+              ...jc,
+              documentChecks: [
+                ...jc.documentChecks,
+                {
+                  id: `doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                  label,
+                  verified: false,
+                  mandatory: true,
+                  status: 'Pending',
+                  originalFile: fileRef,
+                },
+              ],
+              updatedAt: nowIso,
+            }
+            : jc,
+        ),
+      }));
+      pushToast('success', 'Attachment Added', `"${fileRef.fileName}" attached.`);
+    },
+    [pushToast],
+  );
+
+  const replaceHrJoiningAttachment = useCallback(
+    (candidateId: string, docId: string, fileRef: StoredFileRef) => {
+      const nowIso = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        joiningCandidates: prev.joiningCandidates.map((jc) => {
+          if (jc.id !== candidateId) return jc;
+          return {
+            ...jc,
+            documentChecks: jc.documentChecks.map((d) => {
+              if (d.id !== docId) return d;
+              if (d.originalFile?.fileId) void deleteFileFromStore(d.originalFile.fileId);
+              return { ...d, originalFile: fileRef };
+            }),
+            updatedAt: nowIso,
+          };
+        }),
+      }));
+      pushToast('success', 'Attachment Replaced', `Replaced with "${fileRef.fileName}".`);
+    },
+    [pushToast],
+  );
+
+  const removeHrJoiningAttachment = useCallback(
+    (candidateId: string, docId: string) => {
+      const nowIso = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        joiningCandidates: prev.joiningCandidates.map((jc) => {
+          if (jc.id !== candidateId) return jc;
+          const target = jc.documentChecks.find((d) => d.id === docId);
+          if (target?.originalFile?.fileId) void deleteFileFromStore(target.originalFile.fileId);
+          return {
+            ...jc,
+            documentChecks: jc.documentChecks.filter((d) => d.id !== docId),
+            updatedAt: nowIso,
+          };
+        }),
+      }));
+      pushToast('info', 'Attachment Removed', 'Attachment removed from the document list.');
+    },
+    [pushToast],
+  );
+
+  const submitCandidateDocuments = useCallback(
+    (
+      token: string,
+      submittedByDocId: Record<string, StoredFileRef>,
+      additionalDocs: { label: string; fileRef: StoredFileRef }[],
+    ): { success: boolean; error?: string } => {
+      const candidate = state.joiningCandidates.find(
+        (jc) =>
+          jc.documentsToken === token ||
+          `doc-${jc.candidateId.toLowerCase()}` === token,
+      );
+      if (!candidate) return { success: false, error: 'Invalid or expired document submission link.' };
+
+      const nowIso = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        joiningCandidates: prev.joiningCandidates.map((jc) => {
+          if (jc.id !== candidate.id) return jc;
+          const updatedChecks = jc.documentChecks.map((d) => {
+            const incoming = submittedByDocId[d.id];
+            if (!incoming) return d;
+            const prevVersions = d.submittedFile
+              ? [...(d.previousVersions || []), d.submittedFile]
+              : d.previousVersions;
+            return {
+              ...d,
+              submittedFile: incoming,
+              fileName: incoming.fileName,
+              submittedAt: nowIso,
+              uploadedAt: nowIso,
+              previousVersions: prevVersions,
+              status: 'Received' as const,
+              correctionReason: undefined,
+            };
+          });
+
+          const appendedAdditional = additionalDocs.map((item, idx) => ({
+            id: `doc-add-${Date.now()}-${idx}`,
+            label: item.label.trim() || item.fileRef.fileName,
+            verified: false,
+            mandatory: false,
+            isAdditional: true,
+            status: 'Received' as const,
+            submittedFile: item.fileRef,
+            fileName: item.fileRef.fileName,
+            submittedAt: nowIso,
+            uploadedAt: nowIso,
+          }));
+
+          return {
+            ...jc,
+            documentChecks: [...updatedChecks, ...appendedAdditional],
+            history: [
+              ...(jc.history || []),
+              createHistoryEntry(
+                'Documents submitted',
+                `Candidate submitted ${Object.keys(submittedByDocId).length + additionalDocs.length} document(s) via submission link.`,
+                nowIso,
+              ),
+            ],
+            updatedAt: nowIso,
+          };
+        }),
+      }));
+
+      pushToast(
+        'success',
+        'Documents Submitted',
+        `${getFullName(candidate)} submitted joining documents for HR verification.`,
+      );
+      return { success: true };
+    },
+    [state.joiningCandidates, pushToast],
+  );
+
+  const verifyJoiningDocument = useCallback(
+    (candidateId: string, docId: string) => {
+      const nowIso = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        joiningCandidates: prev.joiningCandidates.map((jc) => {
+          if (jc.id !== candidateId) return jc;
+          const updatedChecks = jc.documentChecks.map((d) =>
+            d.id === docId
+              ? { ...d, verified: true, status: 'Verified' as const, correctionReason: undefined }
+              : d,
+          );
+          const mandatoryDocs = updatedChecks.filter((d) => d.mandatory !== false);
+          const allMandatoryVerified =
+            mandatoryDocs.length > 0 && mandatoryDocs.every((d) => d.status === 'Verified' || d.verified);
+
+          const nextHistory = [
+            ...(jc.history || []),
+            createHistoryEntry(
+              'Document verified',
+              `Verified "${jc.documentChecks.find((d) => d.id === docId)?.label || 'document'}".`,
+              nowIso,
+            ),
+          ];
+
+          if (allMandatoryVerified && !jc.documentsReceivedAt) {
+            nextHistory.push(
+              createHistoryEntry(
+                'Documents received',
+                'All mandatory joining documents verified. Employment Letter stage unlocked.',
+                nowIso,
+              ),
+            );
+          }
+
+          return {
+            ...jc,
+            documentChecks: updatedChecks,
+            documentsReceivedAt: allMandatoryVerified ? jc.documentsReceivedAt || nowIso : jc.documentsReceivedAt,
+            joiningStatus:
+              allMandatoryVerified &&
+              (jc.joiningStatus === 'Email for Documents' || jc.joiningStatus === 'Awaiting Documents')
+                ? 'Employment Letter'
+                : jc.joiningStatus,
+            history: nextHistory,
+            updatedAt: nowIso,
+          };
+        }),
+      }));
+      pushToast('success', 'Document Verified', 'Document status updated to Verified.');
+    },
+    [pushToast],
+  );
+
+  const requestDocumentCorrection = useCallback(
+    (candidateId: string, docId: string, reason: string) => {
+      const nowIso = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        joiningCandidates: prev.joiningCandidates.map((jc) => {
+          if (jc.id !== candidateId) return jc;
+          const docLabel = jc.documentChecks.find((d) => d.id === docId)?.label || 'document';
+          return {
+            ...jc,
+            documentChecks: jc.documentChecks.map((d) =>
+              d.id === docId
+                ? {
+                  ...d,
+                  verified: false,
+                  status: 'Correction Required' as const,
+                  correctionReason: reason.trim(),
+                }
+                : d,
+            ),
+            documentsReceivedAt: undefined,
+            joiningStatus:
+              jc.joiningStatus === 'Employment Letter' ? 'Awaiting Documents' : jc.joiningStatus,
+            history: [
+              ...(jc.history || []),
+              createHistoryEntry(
+                'Correction requested',
+                `Requested correction for "${docLabel}": ${reason.trim()}`,
+                nowIso,
+              ),
+            ],
+            updatedAt: nowIso,
+          };
+        }),
+      }));
+      pushToast('error', 'Correction Requested', 'Candidate can resubmit the corrected document.');
+    },
+    [pushToast],
+  );
+
+  const sendJoiningReminder = useCallback(
+    (id: string, subject: string, body: string): { success: boolean; error?: string } => {
+      const candidate = state.joiningCandidates.find((jc) => jc.id === id);
+      if (!candidate) return { success: false, error: 'Candidate not found.' };
+      const nowIso = new Date().toISOString();
+      const log: SimulatedEmailLog = {
+        id: `mail-jrem-${Date.now()}`,
+        candidateId: candidate.candidateId,
+        to: candidate.email,
+        subject: subject.trim(),
+        body: body.trim(),
+        type: 'joining_reminder',
+        sentAt: nowIso,
+      };
+
+      setState((prev) => ({
+        ...prev,
+        joiningCandidates: prev.joiningCandidates.map((jc) =>
+          jc.id === id
+            ? {
+              ...jc,
+              history: [
+                ...(jc.history || []),
+                createHistoryEntry('Reminder sent', `Simulated reminder sent: "${subject.trim()}".`, nowIso),
+              ],
+              updatedAt: nowIso,
+            }
+            : jc,
+        ),
+        emailLogs: [log, ...prev.emailLogs],
+      }));
+
+      pushToast('success', 'Reminder Sent', `Simulated reminder email sent to ${candidate.email}.`);
+      return { success: true };
+    },
+    [state.joiningCandidates, pushToast],
+  );
+
+  const sendDocumentsRequestEmail = useCallback(
+     (
+       id: string,
+       subject: string,
+       body: string,
+       selectedDocIds?: string[],
+     ): { success: boolean; error?: string } => {
+       const candidate = state.joiningCandidates.find((jc) => jc.id === id);
+       if (!candidate) return { success: false, error: 'Candidate not found.' };
+
+       const nowIso = new Date().toISOString();
+       const emailDefaults = buildDocumentsRequestEmail(candidate);
+
+       const selected = selectedDocIds && selectedDocIds.length > 0 ? selectedDocIds : candidate.documentChecks.map((d) => d.id);
+       const selectedDocs = candidate.documentChecks.filter((d) => selected.includes(d.id));
+       const forms = selectedDocs.map((d) => d.label);
+
+       const log: SimulatedEmailLog = {
+         id: `mail-doc-${Date.now()}`,
+         candidateId: candidate.candidateId,
+         to: candidate.email,
+         subject: subject.trim() || emailDefaults.subject,
+         body: body.trim() || emailDefaults.body,
+         type: 'documents_request',
+         sentAt: nowIso,
+         attachments: forms,
+       };
+
+       setState((prev) => ({
+         ...prev,
+         joiningCandidates: prev.joiningCandidates.map((jc) =>
+           jc.id === id
+             ? {
+               ...jc,
+               joiningStatus: 'Awaiting Documents',
+               documentsToken: jc.documentsToken || `doc-${jc.candidateId.toLowerCase()}`,
+               sentDocumentIds: selected,
+               documentsEmailSentAt: nowIso,
+               history: [
+                 ...(jc.history || []),
+                 createHistoryEntry(
+                   'Document request email sent',
+                   `Sent to ${jc.email} with ${selectedDocs.length} attachment(s) and submission link.`,
+                   nowIso,
+                 ),
+               ],
+               updatedAt: nowIso,
+             }
+             : jc,
+         ),
+         emailLogs: [log, ...prev.emailLogs],
+       }));
+
+      pushToast(
+        'success',
+        'Simulated Document Request Sent',
+        `Sent to ${candidate.email} with NDA and required forms. Status set to Awaiting Documents.`,
+      );
+      return { success: true };
+    },
+    [state.joiningCandidates, pushToast],
+  );
+
+  const confirmDocumentsReceived = useCallback(
+    (
+      id: string,
+      verifiedDocIds: string[],
+    ): { success: boolean; error?: string } => {
+      const candidate = state.joiningCandidates.find((jc) => jc.id === id);
+      if (!candidate) return { success: false, error: 'Candidate not found.' };
+      if (!candidate.documentsEmailSentAt) {
+        return { success: false, error: 'Send the document request email first.' };
+      }
+
+      const nowIso = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        joiningCandidates: prev.joiningCandidates.map((jc) =>
+          jc.id === id
+            ? {
+              ...jc,
+              joiningStatus: 'Employment Letter',
+              documentsReceivedAt: nowIso,
+              documentChecks: jc.documentChecks.map((d) => ({
+                ...d,
+                verified: verifiedDocIds.length > 0 ? verifiedDocIds.includes(d.id) : true,
+              })),
+              history: [
+                ...(jc.history || []),
+                createHistoryEntry(
+                  'Documents received',
+                  'Required joining documents and NDA confirmed as received.',
+                  nowIso,
+                ),
+              ],
+              updatedAt: nowIso,
+            }
+            : jc,
+        ),
+      }));
+
+      pushToast(
+        'success',
+        'Documents Confirmed',
+        `Required documents verified for ${getFullName(candidate)}. Employment Letter step is now enabled.`,
+      );
+      return { success: true };
+    },
+    [state.joiningCandidates, pushToast],
+  );
+
+  const generateEmploymentLetter = useCallback(
+    (id: string): { success: boolean; error?: string } => {
+      const candidate = state.joiningCandidates.find((jc) => jc.id === id);
+      if (!candidate) return { success: false, error: 'Candidate not found.' };
+      if (!candidate.documentsReceivedAt) {
+        return {
+          success: false,
+          error: 'Documents must be confirmed as received before generating the employment letter.',
+        };
+      }
+      if (!candidate.actualJoiningDate?.trim()) {
+        return {
+          success: false,
+          error: 'Please enter a valid confirmed DOJ before generating the employment letter.',
+        };
+      }
+
+      try {
+        const renderedText = populateEmploymentLetterTemplate(candidate);
+        const fileName = generateEmploymentLetterPdf(candidate, false);
+        const nowIso = new Date().toISOString();
+
+        setState((prev) => ({
+          ...prev,
+          joiningCandidates: prev.joiningCandidates.map((jc) =>
+            jc.id === id
+              ? {
+                ...jc,
+                generatedEmploymentLetter: {
+                  letterNumber: jc.offerNumber.replace('/OL-', '/EL-'),
+                  confirmedDoj: jc.actualJoiningDate,
+                  generatedAt: nowIso,
+                  renderedText,
+                  fileName,
+                },
+                history: [
+                  ...(jc.history || []),
+                  createHistoryEntry(
+                    'Employment letter generated',
+                    `Generated PDF (${fileName}) for DOJ ${jc.actualJoiningDate}.`,
+                    nowIso,
+                  ),
+                ],
+                updatedAt: nowIso,
+              }
+              : jc,
+          ),
+        }));
+
+        pushToast(
+          'success',
+          'Employment Letter Generated',
+          `Employment letter ready (${fileName}). You can now send it.`,
+        );
+        return { success: true };
+      } catch {
+        pushToast('error', 'PDF Generation Failed', 'Could not generate employment letter PDF.');
+        return { success: false, error: 'PDF generation failed.' };
+      }
+    },
+    [state.joiningCandidates, pushToast],
+  );
+
+  const sendEmploymentLetter = useCallback(
+    (id: string): { success: boolean; error?: string } => {
+      const candidate = state.joiningCandidates.find((jc) => jc.id === id);
+      if (!candidate) return { success: false, error: 'Candidate not found.' };
+      if (!candidate.actualJoiningDate?.trim()) {
+        return { success: false, error: 'A valid confirmed DOJ is required before sending.' };
+      }
+      if (!candidate.generatedEmploymentLetter) {
+        return { success: false, error: 'Please generate the employment letter before sending.' };
+      }
+      if (candidate.generatedEmploymentLetter.confirmedDoj !== candidate.actualJoiningDate) {
+        return {
+          success: false,
+          error: 'DOJ changed after generation. Regenerate the employment letter before sending.',
+        };
+      }
+
+      const nowIso = new Date().toISOString();
+      const emailContent = buildEmploymentLetterEmailContent(candidate);
+      const log: SimulatedEmailLog = {
+        id: `mail-emp-${Date.now()}`,
+        candidateId: candidate.candidateId,
+        to: candidate.email,
+        subject: emailContent.subject,
+        body: emailContent.body,
+        type: 'employment_letter',
+        sentAt: nowIso,
+        attachments: [candidate.generatedEmploymentLetter.fileName],
+      };
+
+      setState((prev) => ({
+        ...prev,
+        joiningCandidates: prev.joiningCandidates.map((jc) =>
+          jc.id === id
+            ? {
+              ...jc,
+              joiningStatus: 'Awaiting Joining',
+              employmentLetterSentAt: nowIso,
+              history: [
+                ...(jc.history || []),
+                createHistoryEntry(
+                  'Employment letter sent',
+                  `Sent to ${jc.email} with confirmed DOJ ${jc.actualJoiningDate}.`,
+                  nowIso,
+                ),
+              ],
+              updatedAt: nowIso,
+            }
+            : jc,
+        ),
+        emailLogs: [log, ...prev.emailLogs],
+      }));
+
+      pushToast(
+        'success',
+        'Simulated Employment Letter Sent',
+        `Sent to ${candidate.email} with ${candidate.generatedEmploymentLetter.fileName}. Status set to Awaiting Joining.`,
+      );
+      return { success: true };
+    },
+    [state.joiningCandidates, pushToast],
+  );
+
+  const markCandidateJoined = useCallback(
+    (id: string): { success: boolean; employeeId?: string; error?: string } => {
+      const candidate = state.joiningCandidates.find((jc) => jc.id === id);
+      if (!candidate) return { success: false, error: 'Candidate not found.' };
+      if (!candidate.documentsReceivedAt) {
+        return { success: false, error: 'Documents must be confirmed before marking Joined.' };
+      }
+      if (!candidate.employmentLetterSentAt || !candidate.generatedEmploymentLetter) {
+        return {
+          success: false,
+          error: 'Employment letter must be generated and sent before marking Joined.',
+        };
+      }
+
+      const existingEmp = state.masterEmployees.find(
+        (e) =>
+          (candidate.candidateId && e.candidateId === candidate.candidateId) ||
+          e.email.toLowerCase() === candidate.email.toLowerCase(),
+      );
+
+      if (existingEmp) {
+        setState((prev) => ({
+          ...prev,
+          joiningCandidates: prev.joiningCandidates.filter((jc) => jc.id !== id),
+        }));
+        pushToast(
+          'info',
+          'Already in Master Employee',
+          `${getFullName(candidate)} already exists as ${existingEmp.employeeId}. Duplicate prevented.`,
+        );
+        return { success: true, employeeId: existingEmp.employeeId };
+      }
+
+      const nowIso = new Date().toISOString();
+      const empId = generateEmployeeId(state.counters.employeeSeq);
+      const monthlyGross = Math.round((candidate.annualCtc / 12) * 0.92);
+      const basicSalary = Math.round(monthlyGross * 0.5);
+      const hra = Math.round(monthlyGross * 0.25);
+      const specialAllowance = monthlyGross - basicSalary - hra;
+
+      const transferredDocs: EmployeeDocument[] = [];
+      if (candidate.generatedOffer) {
+        transferredDocs.push({
+          id: `edoc-off-${Date.now()}`,
+          name: candidate.generatedOffer.fileName,
+          type: 'Offer Letter',
+          uploadedAt: candidate.generatedOffer.generatedAt,
+          offerDocument: candidate.generatedOffer,
+        });
+      }
+      if (candidate.generatedEmploymentLetter) {
+        transferredDocs.push({
+          id: `edoc-emp-${Date.now()}`,
+          name: candidate.generatedEmploymentLetter.fileName,
+          type: 'Employment Letter',
+          uploadedAt: candidate.generatedEmploymentLetter.generatedAt,
+          employmentDocument: candidate.generatedEmploymentLetter,
+        });
+      }
+      candidate.documentChecks
+        .filter((d) => d.verified)
+        .forEach((doc, idx) => {
+          transferredDocs.push({
+            id: `edoc-chk-${Date.now()}-${idx}`,
+            name: doc.fileName || doc.label,
+            type: 'Onboarding Document',
+            uploadedAt: doc.uploadedAt || candidate.documentsReceivedAt || nowIso,
+          });
+        });
+
+      const newEmployee: MasterEmployee = {
+        id: `emp-${Date.now()}`,
+        employeeId: empId,
+        candidateId: candidate.candidateId,
+        salutation: candidate.salutation,
+        firstName: candidate.firstName,
+        lastName: candidate.lastName,
+        fatherName: candidate.fatherName,
+        dateOfBirth: '1996-05-14',
+        gender: candidate.salutation === 'Ms.' || candidate.salutation === 'Mrs.' ? 'Female' : 'Male',
+        email: candidate.email,
+        phone: candidate.phone,
+        designation: candidate.designation,
+        department: candidate.designation.toLowerCase().includes('qa')
+          ? 'Quality Assurance'
+          : candidate.designation.toLowerCase().includes('hr')
+            ? 'Human Resources'
+            : candidate.designation.toLowerCase().includes('design')
+              ? 'Design'
+              : 'Engineering',
+        dateOfJoining: candidate.actualJoiningDate || candidate.dateOfJoining,
+        employmentStatus: 'Active',
+        employmentType: 'Full-Time',
+        reportingManager: 'Ananya Rao',
+        workLocation: candidate.city || 'Bengaluru',
+        addressLine1: candidate.addressLine1,
+        addressLine2: candidate.addressLine2,
+        city: candidate.city,
+        state: candidate.state,
+        pinCode: candidate.pinCode,
+        bankName: 'Pending Verification',
+        accountNumber: 'Pending',
+        ifscCode: 'Pending',
+        panNumber: 'Pending',
+        annualCtc: candidate.annualCtc,
+        annualCtcWords: candidate.annualCtcWords,
+        monthlyGross,
+        basicSalary,
+        hra,
+        specialAllowance,
+        documents: transferredDocs,
+        history: [
+          ...(candidate.history || []),
+          createHistoryEntry(
+            'Joining confirmed',
+            `Moved to Master Employee with Employee ID ${empId}.`,
+            nowIso,
+          ),
+        ],
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      setState((prev) => ({
+        ...prev,
+        joiningCandidates: prev.joiningCandidates.filter((jc) => jc.id !== id),
+        masterEmployees: [newEmployee, ...prev.masterEmployees],
+        counters: { ...prev.counters, employeeSeq: prev.counters.employeeSeq + 1 },
+      }));
+
+      pushToast(
+        'success',
+        'Candidate Marked Joined',
+        `${getFullName(candidate)} moved to Master Employee as ${empId} with all documents transferred.`,
+      );
+      return { success: true, employeeId: empId };
+    },
+    [state.joiningCandidates, state.masterEmployees, state.counters.employeeSeq, pushToast],
+  );
+
+  const updateMasterEmployee = useCallback(
+    (id: string, patch: Partial<MasterEmployee>) => {
+      const nowIso = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        masterEmployees: prev.masterEmployees.map((emp) => {
+          if (emp.id !== id) return emp;
+          const nextCtc = patch.annualCtc ?? emp.annualCtc;
+          return {
+            ...emp,
+            ...patch,
+            annualCtcWords:
+              patch.annualCtc !== undefined
+                ? convertAmountToIndianWords(nextCtc)
+                : emp.annualCtcWords,
+            history: [
+              ...(emp.history || []),
+              createHistoryEntry('Employee details updated', 'Employee profile edited in Master Employee.', nowIso),
+            ],
+            updatedAt: nowIso,
+          };
+        }),
+      }));
+      pushToast('success', 'Employee Updated', 'Employee details have been saved.');
+    },
+    [pushToast],
+  );
+
+  const uploadMasterEmployeeDocument = useCallback(
+    (empId: string, name: string, type: string) => {
+      const nowIso = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        masterEmployees: prev.masterEmployees.map((emp) =>
+          emp.id === empId
+            ? {
+              ...emp,
+              documents: [
+                ...emp.documents,
+                {
+                  id: `edoc-${Date.now()}`,
+                  name,
+                  type,
+                  uploadedAt: nowIso,
+                },
+              ],
+              history: [
+                ...(emp.history || []),
+                createHistoryEntry('Document uploaded', `Added "${name}" (${type}).`, nowIso),
+              ],
+              updatedAt: nowIso,
+            }
+            : emp,
+        ),
+      }));
+      pushToast('success', 'Document Uploaded', `${name} added to employee documents.`);
+    },
+    [pushToast],
+  );
+
+  const sendEmployeeReminder = useCallback(
+    (empId: string, subject: string, body: string): { success: boolean; error?: string } => {
+      const emp = state.masterEmployees.find((e) => e.id === empId);
+      if (!emp) return { success: false, error: 'Employee not found.' };
+      const nowIso = new Date().toISOString();
+      const log: SimulatedEmailLog = {
+        id: `mail-erem-${Date.now()}`,
+        candidateId: emp.employeeId,
+        to: emp.email,
+        subject: subject.trim(),
+        body: body.trim(),
+        type: 'employee_reminder',
+        sentAt: nowIso,
+      };
+      setState((prev) => ({
+        ...prev,
+        masterEmployees: prev.masterEmployees.map((e) =>
+          e.id === empId
+            ? {
+              ...e,
+              history: [
+                ...(e.history || []),
+                createHistoryEntry('Reminder sent', `Simulated reminder sent: "${subject.trim()}".`, nowIso),
+              ],
+              updatedAt: nowIso,
+            }
+            : e,
+        ),
+        emailLogs: [log, ...prev.emailLogs],
+      }));
+      pushToast('success', 'Reminder Sent', `Simulated reminder sent to ${emp.email}.`);
+      return { success: true };
+    },
+    [state.masterEmployees, pushToast],
+  );
+
+  // ---------------- Master Employee Change Requests ----------------
+
+  const reviewChangeRequest = useCallback(
+    (requestId: string, decision: 'Approved' | 'Rejected') => {
+      const request = state.changeRequests.find((r) => r.id === requestId);
+      if (!request || request.status !== 'Pending') return;
+      const nowIso = new Date().toISOString();
+
+      setState((prev) => {
+        const updatedRequests = prev.changeRequests.map((r) =>
+          r.id === requestId ? { ...r, status: decision, reviewedAt: nowIso } : r,
+        );
+
+        let updatedEmployees = prev.masterEmployees;
+        updatedEmployees = prev.masterEmployees.map((emp) => {
+          if (emp.employeeId !== request.employeeId) return emp;
+          const patched = { ...emp, updatedAt: nowIso } as MasterEmployee & Record<string, unknown>;
+          if (decision === 'Approved') {
+            for (const change of request.changes) {
+              if (change.field in patched) {
+                patched[change.field] = change.requestedValue;
+              }
+            }
+          }
+          patched.history = [
+            ...(emp.history || []),
+            createHistoryEntry(
+              `Change request ${decision.toLowerCase()}`,
+              request.reason,
+              nowIso,
+            ),
+          ];
+          return patched;
+        });
+
+        return {
+          ...prev,
+          changeRequests: updatedRequests,
+          masterEmployees: updatedEmployees,
+        };
+      });
+
+      if (decision === 'Approved') {
+        pushToast('success', 'Change Request Approved', `Employee ${request.employeeId} updated.`);
+      } else {
+        pushToast('error', 'Change Request Rejected', `Request for ${request.employeeId} rejected.`);
+      }
+    },
+    [state.changeRequests, pushToast],
+  );
+
+  const getPendingChangeRequestForEmployee = useCallback(
+    (employeeId: string) =>
+      state.changeRequests.find((r) => r.employeeId === employeeId && r.status === 'Pending'),
+    [state.changeRequests],
+  );
+
+  const nextCandidateIdPreview = generateCandidateId(state.counters.candidateSeq);
+
+  return (
+    <HRMSContext.Provider
+      value={{
+        state,
+        toasts,
+        dismissToast,
+        pushToast,
+        nextCandidateIdPreview,
+        addOfferedCandidate,
+        updateOfferedCandidate,
+        deleteOfferedCandidate,
+        generateOfferForCandidate,
+        sendOfferForCandidate,
+        sendOfferReminder,
+        submitCandidateOfferResponse,
+        updateJoiningDoj,
+        updateJoiningCandidate,
+        uploadJoiningDocument,
+        addHrJoiningAttachment,
+        replaceHrJoiningAttachment,
+        removeHrJoiningAttachment,
+        submitCandidateDocuments,
+        verifyJoiningDocument,
+        requestDocumentCorrection,
+        sendJoiningReminder,
+        sendDocumentsRequestEmail,
+        confirmDocumentsReceived,
+        generateEmploymentLetter,
+        sendEmploymentLetter,
+        markCandidateJoined,
+        updateMasterEmployee,
+        uploadMasterEmployeeDocument,
+        sendEmployeeReminder,
+        reviewChangeRequest,
+        getPendingChangeRequestForEmployee,
+      }}
+    >
+      {children}
+    </HRMSContext.Provider>
+  );
+};
+
+export function useHRMS(): HRMSContextValue {
+  const ctx = useContext(HRMSContext);
+  if (!ctx) throw new Error('useHRMS must be used inside HRMSProvider');
+  return ctx;
+}
