@@ -16,6 +16,116 @@ export type JoiningWorkflowStatus =
 
 export type EmploymentStatus = 'Active' | 'On Notice' | 'Inactive';
 
+export type ClientStatus = 'Active' | 'Inactive';
+
+export type POType = 'Single' | 'Group';
+
+export type POStatus = 'Active' | 'Renewal In Progress' | 'Expired';
+
+export type POReminderThreshold = 30 | 15 | 7;
+
+export interface POAllocation {
+  id: string;
+  employeeRecordId: string;
+  employeeId: string;
+  employeeName: string;
+  poStartDate: string;
+  poEndDate: string;
+  billRate: string;
+  reportingManager: string;
+  remarks: string;
+}
+
+export interface PODocument {
+  id: string;
+  name: string;
+  fileId?: string;
+  mimeType?: string;
+  size?: number;
+  uploadedAt: string;
+}
+
+export interface PurchaseOrder {
+  id: string;
+  poId?: string;
+  poNumber: string;
+  poType: POType;
+  clientId: string;
+  clientName: string;
+  project?: string;
+  poStartDate: string;
+  poEndDate: string;
+  amount?: number;
+  status: POStatus;
+  allocations: POAllocation[];
+  documents?: PODocument[];
+  history?: ActivityHistoryEntry[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface POAllocationFormInput {
+  id?: string;
+  employeeRecordId: string;
+  poStartDate: string;
+  poEndDate: string;
+  billRate: string;
+  reportingManager: string;
+  remarks: string;
+}
+
+export interface POFormData {
+  poId: string;
+  poNumber: string;
+  poType: POType;
+  clientId: string;
+  project: string;
+  poStartDate: string;
+  poEndDate: string;
+  amount: string;
+  status: POStatus;
+  allocations: POAllocationFormInput[];
+}
+
+export interface POReminderHistoryEntry {
+  id: string;
+  poId: string;
+  poNumber: string;
+  allocationId: string;
+  employeeId: string;
+  thresholdDays: POReminderThreshold;
+  action: 'Triggered' | 'Dismissed' | 'Renewal In Progress';
+  triggeredAt: string;
+  dismissedAt?: string;
+}
+
+export interface ClientFormData {
+  clientName: string;
+  location: string;
+  agreementStartDate: string;
+  agreementEndDate: string;
+  contactPerson: string;
+  email: string;
+  gstNo: string;
+  status: ClientStatus;
+}
+
+export interface Client {
+  id: string;
+  clientId: string;
+  clientName: string;
+  location: string;
+  agreementStartDate: string;
+  agreementEndDate: string;
+  contactPerson: string;
+  email: string;
+  gstNo: string;
+  monthlyBilling?: number;
+  status: ClientStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface GeneratedOfferDocument {
   offerNumber: string;
   generatedAt: string;
@@ -232,11 +342,16 @@ export interface HRMSState {
   offeredCandidates: OfferedCandidate[];
   joiningCandidates: JoiningCandidate[];
   masterEmployees: MasterEmployee[];
+  clients: Client[];
+  purchaseOrders: PurchaseOrder[];
+  poReminderHistory: POReminderHistoryEntry[];
   changeRequests: EmployeeChangeRequest[];
   emailLogs: SimulatedEmailLog[];
   counters: {
     candidateSeq: number;
     offerSeq: number;
     employeeSeq: number;
+    clientSeq?: number;
+    poSeq?: number;
   };
 }

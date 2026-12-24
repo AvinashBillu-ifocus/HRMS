@@ -6,6 +6,8 @@ import { OfferedCandidatesPage } from './pages/OfferedCandidatesPage';
 import { OfferLetterGenerationPage } from './pages/OfferLetterGenerationPage';
 import { CandidateJoinPage } from './pages/CandidateJoinPage';
 import { MasterEmployeePage } from './pages/MasterEmployeePage';
+import { ClientsPage } from './pages/ClientsPage';
+import { POPage } from './pages/POPage';
 import { OfferResponsePage } from './pages/OfferResponsePage';
 import { DocumentSubmissionPage } from './pages/DocumentSubmissionPage';
 
@@ -29,6 +31,8 @@ export const App: React.FC = () => {
                   />
                   <Route path="/candidate-join" element={<CandidateJoinPage />} />
                   <Route path="/master-employee" element={<MasterEmployeePage />} />
+                  <Route path="/clients" element={<ClientsPage />} />
+                  <Route path="/po" element={<POPage />} />
                   <Route path="*" element={<Navigate to="/offered-candidates" replace />} />
                 </Routes>
               </AppLayout>
