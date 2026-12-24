@@ -1,7 +1,7 @@
 import type { HRMSState } from '../types/hrms';
 import { createSeedState } from './seedData';
 
-const STORAGE_KEY = 'ifocus_hrms_state_v4';
+const STORAGE_KEY = 'ifocus_hrms_state_v6';
 
 export function loadHRMSState(): HRMSState {
   try {
