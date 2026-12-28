@@ -1,5 +1,14 @@
-import type { HRMSState, JoiningCandidate, OfferedCandidate } from '../types/hrms';
+import type {
+  ClientTimesheetSubmission,
+  ClientTimesheetTemplate,
+  HRMSState,
+  JoiningCandidate,
+  OfferedCandidate,
+  TimesheetEntryCode,
+  TimesheetRecord,
+} from '../types/hrms';
 import { convertAmountToIndianWords } from '../utils/numberToWords';
+import { getMonthWorkingDates } from '../utils/timesheetUtils';
 import {
   populateEmploymentLetterTemplate,
   populateOfferTemplate,
@@ -39,6 +48,223 @@ function buildGeneratedOffer(candidate: OfferedCandidate) {
     renderedText: text,
     fileName: buildOfferPdfFileName(candidate),
   };
+}
+
+function buildSeedTimesheetEntries(
+  month: string,
+  overrides: Record<string, TimesheetEntryCode | ''> = {},
+  defaultCode: TimesheetEntryCode | '' = '8hrs',
+): Record<string, TimesheetEntryCode | ''> {
+  const entries: Record<string, TimesheetEntryCode | ''> = {};
+  for (const key of getMonthWorkingDates(month)) {
+    entries[key] = key in overrides ? overrides[key] : defaultCode;
+  }
+  return entries;
+}
+
+function createSeedTimesheets(hoursAgoFn: (h: number) => string): TimesheetRecord[] {
+  const month = '2026-12';
+  return [
+    {
+      id: 'ts-1',
+      month,
+      employeeRecordId: 'emp-1',
+      employeeId: 'IFS-EMP-1001',
+      employeeName: 'Ananya Rao',
+      designation: 'Engineering Manager',
+      department: 'Engineering',
+      reportingManager: 'Vikram Kulkarni',
+      status: 'Manager Approval',
+      entries: buildSeedTimesheetEntries(month, {
+        '2026-12-10': 'SL',
+        '2026-12-24': 'AL',
+      }),
+      submittedByEmployeeId: 'IFS-EMP-1001',
+      submittedByEmployeeName: 'Ananya Rao',
+      submittedAt: hoursAgoFn(48),
+      financeReviewedBy: 'Finance Team',
+      financeVerifiedAt: hoursAgoFn(12),
+      financeRemarks: 'Verified leave balance and corrected 10 Dec entry based on approved medical note.',
+      auditHistory: [
+        {
+          id: 'tsa-1',
+          action: 'Draft Generated',
+          modifiedBy: 'Priya Nair (HR)',
+          modifiedAt: hoursAgoFn(72),
+          reason: 'Month-end draft calendar issued',
+        },
+        {
+          id: 'tsa-2',
+          action: 'Submitted',
+          modifiedBy: 'Ananya Rao',
+          modifiedAt: hoursAgoFn(48),
+        },
+        {
+          id: 'tsa-3',
+          action: 'Entry Corrected',
+          dateKey: '2026-12-10',
+          oldValue: '8hrs',
+          newValue: 'SL',
+          modifiedBy: 'Finance Team',
+          modifiedAt: hoursAgoFn(14),
+          reason: 'Approved medical certificate on file',
+        },
+        {
+          id: 'tsa-4',
+          action: 'Finance Verified',
+          modifiedBy: 'Finance Team',
+          modifiedAt: hoursAgoFn(12),
+          reason: 'Verified & forwarded to Reporting Manager',
+        },
+      ],
+      createdAt: hoursAgoFn(72),
+      updatedAt: hoursAgoFn(12),
+    },
+    {
+      id: 'ts-2',
+      month,
+      employeeRecordId: 'emp-2',
+      employeeId: 'IFS-EMP-1002',
+      employeeName: 'Siddharth Verma',
+      designation: 'Senior Software Engineer',
+      department: 'Engineering',
+      reportingManager: 'Ananya Rao',
+      status: 'Employee Submitted',
+      entries: buildSeedTimesheetEntries(month, {
+        '2026-12-14': 'AL',
+        '2026-12-15': 'AL',
+      }),
+      submittedByEmployeeId: 'IFS-EMP-1002',
+      submittedByEmployeeName: 'Siddharth Verma',
+      submittedAt: hoursAgoFn(10),
+      auditHistory: [
+        {
+          id: 'tsa-5',
+          action: 'Draft Generated',
+          modifiedBy: 'Priya Nair (HR)',
+          modifiedAt: hoursAgoFn(72),
+          reason: 'Month-end draft calendar issued',
+        },
+        {
+          id: 'tsa-6',
+          action: 'Submitted',
+          modifiedBy: 'Siddharth Verma',
+          modifiedAt: hoursAgoFn(10),
+        },
+      ],
+      createdAt: hoursAgoFn(72),
+      updatedAt: hoursAgoFn(10),
+    },
+    {
+      id: 'ts-3',
+      month,
+      employeeRecordId: 'emp-4',
+      employeeId: 'IFS-EMP-1004',
+      employeeName: 'Arjun Reddy',
+      designation: 'Quality Analyst',
+      department: 'Quality Assurance',
+      reportingManager: 'Ananya Rao',
+      status: 'Draft',
+      entries: buildSeedTimesheetEntries(month, {}, ''),
+      submittedByEmployeeId: 'IFS-EMP-1004',
+      submittedByEmployeeName: 'Arjun Reddy',
+      auditHistory: [
+        {
+          id: 'tsa-7',
+          action: 'Draft Generated',
+          modifiedBy: 'Priya Nair (HR)',
+          modifiedAt: hoursAgoFn(72),
+          reason: 'Month-end draft calendar issued',
+        },
+      ],
+      createdAt: hoursAgoFn(72),
+      updatedAt: hoursAgoFn(36),
+    },
+  ];
+}
+
+function createSeedClientTemplates(hoursAgoFn: (h: number) => string): ClientTimesheetTemplate[] {
+  return [
+    {
+      id: 'ctpl-1',
+      clientId: 'IFS-CLT-2026-015',
+      clientName: 'Sony',
+      templateName: 'Sony Monthly Attendance Sheet',
+      version: 1,
+      isActive: true,
+      fileName: 'Sony_Timesheet_Template_v1.xlsx',
+      sheets: [
+        {
+          name: 'Timesheet',
+          headers: ['Date', 'Day', 'Attendance Code', 'Task / Notes', 'Billable Hours'],
+          sampleRows: [
+            ['01 Dec 2026', 'Tuesday', '8hrs', 'SARD Engineering', 8],
+            ['02 Dec 2026', 'Wednesday', '8hrs', 'QA Automation', 8],
+          ],
+          columns: [
+            { id: 'col-1', header: 'Date', mode: 'readonly' },
+            { id: 'col-2', header: 'Day', mode: 'readonly' },
+            {
+              id: 'col-3',
+              header: 'Attendance Code',
+              mode: 'editable',
+              options: ['8hrs', 'SL', 'AL', 'ONL'],
+            },
+            { id: 'col-4', header: 'Task / Notes', mode: 'editable' },
+            {
+              id: 'col-5',
+              header: 'Billable Hours',
+              mode: 'calculated',
+              formula: 'HOURS_BY_CODE',
+            },
+          ],
+        },
+      ],
+      createdBy: 'Priya Nair (HR)',
+      createdAt: hoursAgoFn(96),
+      updatedAt: hoursAgoFn(96),
+    },
+    {
+      id: 'ctpl-2',
+      clientId: 'IFS-CLT-2026-001',
+      clientName: 'Adnet',
+      templateName: 'Adnet Staffing Timesheet',
+      version: 1,
+      isActive: true,
+      fileName: 'Adnet_Timesheet_Template_v1.xlsx',
+      sheets: [
+        {
+          name: 'Monthly Log',
+          headers: ['Date', 'Day', 'Entry', 'Project Module', 'Payable Hours'],
+          sampleRows: [['01 Dec 2026', 'Tuesday', '8hrs', 'Python & AWS', 8]],
+          columns: [
+            { id: 'col-1', header: 'Date', mode: 'readonly' },
+            { id: 'col-2', header: 'Day', mode: 'readonly' },
+            {
+              id: 'col-3',
+              header: 'Entry',
+              mode: 'editable',
+              options: ['8hrs', 'SL', 'AL', 'ONL'],
+            },
+            { id: 'col-4', header: 'Project Module', mode: 'editable' },
+            {
+              id: 'col-5',
+              header: 'Payable Hours',
+              mode: 'calculated',
+              formula: 'HOURS_BY_CODE',
+            },
+          ],
+        },
+      ],
+      createdBy: 'Priya Nair (HR)',
+      createdAt: hoursAgoFn(80),
+      updatedAt: hoursAgoFn(80),
+    },
+  ];
+}
+
+function createSeedClientSubmissions(): ClientTimesheetSubmission[] {
+  return [];
 }
 
 export function createSeedState(): HRMSState {
@@ -1784,6 +2010,9 @@ export function createSeedState(): HRMSState {
       },
     ],
     poReminderHistory: [],
+    timesheets: createSeedTimesheets(hoursAgo),
+    clientTemplates: createSeedClientTemplates(hoursAgo),
+    clientTimesheetSubmissions: createSeedClientSubmissions(),
     counters: {
       candidateSeq: 19,
       offerSeq: 19,

@@ -16,7 +16,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
   const isOfferEditor = /\/generate-letter(?:\/)?$/.test(location.pathname);
 
   return (
-    <div className="flex h-screen w-full overflow-hidden bg-white text-neutral-950">
+    <div className="flex h-screen w-full overflow-hidden bg-slate-50 text-slate-900">
       {!isOfferEditor && (
         <Sidebar mobileOpen={mobileOpen} onCloseMobile={() => setMobileOpen(false)} />
       )}
@@ -24,7 +24,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
       <div className="flex flex-1 flex-col min-w-0 overflow-hidden">
         {/* Mobile header bar */}
         {!isOfferEditor && (
-        <header className="flex h-12 items-center justify-between border-b border-neutral-200 bg-white px-4 lg:hidden">
+        <header className="flex h-12 items-center justify-between border-b border-slate-200 bg-white px-4 lg:hidden">
           <button
             type="button"
             onClick={() => setMobileOpen(true)}
@@ -40,7 +40,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
         </header>
         )}
 
-        <main className={isOfferEditor ? 'flex-1 overflow-hidden bg-neutral-100' : 'flex-1 overflow-y-auto bg-neutral-50/60 p-4 sm:p-6'}>
+        <main className={isOfferEditor ? 'flex-1 overflow-hidden bg-neutral-100' : 'flex-1 overflow-y-auto bg-slate-50 p-4 sm:p-6'}>
           {children}
         </main>
       </div>

@@ -9,7 +9,6 @@ import {
   Pencil,
   Plus,
   PowerOff,
-  RotateCcw,
   Search,
   UserCheck,
   Users,
@@ -24,7 +23,6 @@ import { ColumnSelector, type ColumnOption } from '../components/ui/ColumnSelect
 import { Pagination } from '../components/ui/Pagination';
 import { ActionMenu, type ActionMenuItem } from '../components/ui/ActionMenu';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
-import { ClientFormDrawer } from '../components/clients/ClientFormDrawer';
 import { EmployeeProfileDrawer } from '../components/employees/EmployeeProfileDrawer';
 
 const COLUMNS: ColumnOption[] = [
@@ -57,21 +55,17 @@ function formatAgreementPeriod(startDate?: string, endDate?: string): string {
   return `${start} – ${end}`;
 }
 
-type CardFilter = 'all' | 'with_employees' | 'billable' | 'non_billable';
-
 export const ClientsPage: React.FC = () => {
   const navigate = useNavigate();
-  const { state, nextClientIdPreview, addClient, updateClient, toggleClientStatus } = useHRMS();
+  const { state, toggleClientStatus } = useHRMS();
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'All' | ClientStatus>('All');
-  const [cardFilter, setCardFilter] = useState<CardFilter>('all');
+  const [activeView, setActiveView] = useState<'clients' | 'employees' | 'billable' | 'non_billable'>('clients');
   const [visibleColumns, setVisibleColumns] = useState<string[]>(COLUMNS.map((c) => c.key));
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
 
-  const [formOpen, setFormOpen] = useState(false);
-  const [editingClient, setEditingClient] = useState<Client | null>(null);
   const [viewingClientId, setViewingClientId] = useState<string | null>(null);
   const [headcountClientId, setHeadcountClientId] = useState<string | null>(null);
   const [revealedBillingIds, setRevealedBillingIds] = useState<Record<string, boolean>>({});
@@ -131,14 +125,13 @@ export const ClientsPage: React.FC = () => {
     return map;
   }, [state.clients, state.purchaseOrders]);
 
-  // Summary card metrics calculated dynamically from actual HRMS data (deduplicated by employee ID)
+  // Summary card metrics calculated dynamically from actual HRMS data
   const dashboardStats = useMemo(() => {
     const activeClientsCount = state.clients.filter((c) => c.status === 'Active').length;
     const inactiveClientsCount = state.clients.length - activeClientsCount;
 
     const uniqueAllocatedEmpIds = new Set<string>();
     const uniqueBillableEmpIds = new Set<string>();
-
     for (const po of state.purchaseOrders) {
       for (const alloc of po.allocations) {
         const empKey = alloc.employeeId || alloc.employeeRecordId;
@@ -173,30 +166,98 @@ export const ClientsPage: React.FC = () => {
         client.clientName.toLowerCase().includes(q);
       const matchesStatus = statusFilter === 'All' || client.status === statusFilter;
 
-      const metrics = clientMetricsMap.get(client.clientId);
-      const headcount = metrics?.headcount ?? 0;
-      const billableCount = metrics?.billableCount ?? 0;
-      const nonBillableCount = Math.max(0, headcount - billableCount);
-
-      let matchesCard = true;
-      if (cardFilter === 'with_employees') {
-        matchesCard = headcount > 0;
-      } else if (cardFilter === 'billable') {
-        matchesCard = billableCount > 0;
-      } else if (cardFilter === 'non_billable') {
-        matchesCard = nonBillableCount > 0;
-      }
-
-      return matchesSearch && matchesStatus && matchesCard;
+      return matchesSearch && matchesStatus;
     });
-  }, [state.clients, search, statusFilter, cardFilter, clientMetricsMap]);
+  }, [state.clients, search, statusFilter]);
 
-  const totalPages = Math.max(1, Math.ceil(filteredClients.length / pageSize));
+  const allocatedEmployeeRows = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        employeeId: string;
+        employeeName: string;
+        designation: string;
+        department: string;
+        clients: { clientId: string; clientName: string; routeId: string }[];
+        poNumbers: string[];
+        reportingManager: string;
+        isBillable: boolean;
+        masterRecord: MasterEmployee | null;
+      }
+    >();
+
+    for (const po of state.purchaseOrders) {
+      const linkedClient = state.clients.find((c) => c.clientId === po.clientId);
+      const clientName = linkedClient ? linkedClient.clientName : po.clientName;
+      const routeId = linkedClient ? linkedClient.id : po.clientId;
+
+      for (const alloc of po.allocations) {
+        const key = alloc.employeeId || alloc.employeeRecordId;
+        if (!key) continue;
+        const master =
+          state.masterEmployees.find(
+            (e) => e.id === alloc.employeeRecordId || e.employeeId === alloc.employeeId,
+          ) ?? null;
+        const allocBillable = parseNumericRate(alloc.billRate) > 0;
+
+        const existing = map.get(key);
+        if (!existing) {
+          map.set(key, {
+            employeeId: alloc.employeeId,
+            employeeName: alloc.employeeName,
+            designation: master?.designation || '—',
+            department: master?.department || '—',
+            clients: [{ clientId: po.clientId, clientName, routeId }],
+            poNumbers: [po.poNumber],
+            reportingManager: alloc.reportingManager || '—',
+            isBillable: allocBillable,
+            masterRecord: master,
+          });
+        } else {
+          if (!existing.clients.some((c) => c.clientId === po.clientId)) {
+            existing.clients.push({ clientId: po.clientId, clientName, routeId });
+          }
+          if (!existing.poNumbers.includes(po.poNumber)) {
+            existing.poNumbers.push(po.poNumber);
+          }
+          if (existing.reportingManager === '—' && alloc.reportingManager) {
+            existing.reportingManager = alloc.reportingManager;
+          }
+          if (allocBillable) {
+            existing.isBillable = true;
+          }
+        }
+      }
+    }
+
+    const q = search.trim().toLowerCase();
+    return Array.from(map.values()).filter((emp) => {
+      if (activeView === 'billable' && !emp.isBillable) return false;
+      if (activeView === 'non_billable' && emp.isBillable) return false;
+      if (!q) return true;
+      return (
+        emp.employeeId.toLowerCase().includes(q) ||
+        emp.employeeName.toLowerCase().includes(q) ||
+        emp.designation.toLowerCase().includes(q) ||
+        emp.department.toLowerCase().includes(q) ||
+        emp.clients.some((c) => c.clientName.toLowerCase().includes(q)) ||
+        emp.poNumbers.some((p) => p.toLowerCase().includes(q))
+      );
+    });
+  }, [state.purchaseOrders, state.clients, state.masterEmployees, activeView, search]);
+
+  const activeTotalItems =
+    activeView !== 'clients' ? allocatedEmployeeRows.length : filteredClients.length;
+  const totalPages = Math.max(1, Math.ceil(activeTotalItems / pageSize));
   const safePage = Math.min(page, totalPages);
   const paginatedRows = useMemo(() => {
     const start = (safePage - 1) * pageSize;
     return filteredClients.slice(start, start + pageSize);
   }, [filteredClients, safePage, pageSize]);
+  const paginatedEmployeeRows = useMemo(() => {
+    const start = (safePage - 1) * pageSize;
+    return allocatedEmployeeRows.slice(start, start + pageSize);
+  }, [allocatedEmployeeRows, safePage, pageSize]);
 
   const toggleColumn = (key: string) => {
     setVisibleColumns((prev) =>
@@ -254,10 +315,7 @@ export const ClientsPage: React.FC = () => {
     {
       label: 'Edit',
       icon: <Pencil className="w-3.5 h-3.5" />,
-      onClick: () => {
-        setEditingClient(client);
-        setFormOpen(true);
-      },
+      onClick: () => navigate(`/clients/${client.id}/edit`),
     },
     {
       label: client.status === 'Active' ? 'Deactivate' : 'Activate',
@@ -280,10 +338,7 @@ export const ClientsPage: React.FC = () => {
         <h1 className="text-lg font-semibold text-neutral-950 tracking-tight">Clients</h1>
         <button
           type="button"
-          onClick={() => {
-            setEditingClient(null);
-            setFormOpen(true);
-          }}
+          onClick={() => navigate('/clients/new')}
           className="inline-flex items-center gap-1.5 rounded bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
         >
           <Plus className="w-3.5 h-3.5" />
@@ -296,11 +351,11 @@ export const ClientsPage: React.FC = () => {
         <button
           type="button"
           onClick={() => {
-            setCardFilter('all');
+            setActiveView('clients');
             setPage(1);
           }}
           className={`flex items-center justify-between rounded-md border bg-white px-4 py-3 text-left transition-all ${
-            cardFilter === 'all'
+            activeView === 'clients'
               ? 'border-blue-600 ring-1 ring-blue-600/20'
               : 'border-neutral-200 hover:border-neutral-300'
           }`}
@@ -325,11 +380,11 @@ export const ClientsPage: React.FC = () => {
         <button
           type="button"
           onClick={() => {
-            setCardFilter((prev) => (prev === 'with_employees' ? 'all' : 'with_employees'));
+            setActiveView('employees');
             setPage(1);
           }}
           className={`flex items-center justify-between rounded-md border bg-white px-4 py-3 text-left transition-all ${
-            cardFilter === 'with_employees'
+            activeView === 'employees'
               ? 'border-blue-600 ring-1 ring-blue-600/20'
               : 'border-neutral-200 hover:border-neutral-300'
           }`}
@@ -353,11 +408,11 @@ export const ClientsPage: React.FC = () => {
         <button
           type="button"
           onClick={() => {
-            setCardFilter((prev) => (prev === 'billable' ? 'all' : 'billable'));
+            setActiveView('billable');
             setPage(1);
           }}
           className={`flex items-center justify-between rounded-md border bg-white px-4 py-3 text-left transition-all ${
-            cardFilter === 'billable'
+            activeView === 'billable'
               ? 'border-blue-600 ring-1 ring-blue-600/20'
               : 'border-neutral-200 hover:border-neutral-300'
           }`}
@@ -381,11 +436,11 @@ export const ClientsPage: React.FC = () => {
         <button
           type="button"
           onClick={() => {
-            setCardFilter((prev) => (prev === 'non_billable' ? 'all' : 'non_billable'));
+            setActiveView('non_billable');
             setPage(1);
           }}
           className={`flex items-center justify-between rounded-md border bg-white px-4 py-3 text-left transition-all ${
-            cardFilter === 'non_billable'
+            activeView === 'non_billable'
               ? 'border-blue-600 ring-1 ring-blue-600/20'
               : 'border-neutral-200 hover:border-neutral-300'
           }`}
@@ -407,33 +462,6 @@ export const ClientsPage: React.FC = () => {
         </button>
       </div>
 
-      {cardFilter !== 'all' && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs text-blue-800">
-          <span>
-            Filtered by:{' '}
-            <strong className="font-semibold">
-              {cardFilter === 'with_employees'
-                ? 'Clients with Allocated Employees'
-                : cardFilter === 'billable'
-                  ? 'Clients with Billable Employees'
-                  : 'Clients with Non-Billable Employees'}
-            </strong>{' '}
-            ({filteredClients.length} client{filteredClients.length === 1 ? '' : 's'})
-          </span>
-          <button
-            type="button"
-            onClick={() => {
-              setCardFilter('all');
-              setPage(1);
-            }}
-            className="inline-flex items-center gap-1 rounded border border-blue-300 bg-white px-2.5 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-100"
-          >
-            <RotateCcw className="w-3 h-3" />
-            View All Clients
-          </button>
-        </div>
-      )}
-
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-md border border-neutral-200 bg-white px-3 py-2.5">
         <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[220px]">
@@ -446,47 +474,180 @@ export const ClientsPage: React.FC = () => {
                 setSearch(e.target.value);
                 setPage(1);
               }}
-              placeholder="Search by Client ID or Client Name..."
+              placeholder={
+                activeView !== 'clients'
+                  ? 'Search by Employee ID, Name, or Client...'
+                  : 'Search by Client ID or Client Name...'
+              }
               className="w-full rounded border border-neutral-300 bg-white pl-8 pr-2.5 py-1.5 text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-blue-600 focus:outline-none"
             />
           </div>
 
-          <select
-            value={statusFilter}
-            onChange={(e) => {
-              setStatusFilter(e.target.value as 'All' | ClientStatus);
-              setPage(1);
-            }}
-            aria-label="Filter by status"
-            className="rounded border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-800 focus:border-blue-600 focus:outline-none"
-          >
-            <option value="All">All Statuses</option>
-            {STATUS_FILTER_OPTIONS.map((status) => (
-              <option key={status} value={status}>
-                {status}
-              </option>
-            ))}
-          </select>
+          {activeView === 'clients' && (
+            <select
+              value={statusFilter}
+              onChange={(e) => {
+                setStatusFilter(e.target.value as 'All' | ClientStatus);
+                setPage(1);
+              }}
+              aria-label="Filter by status"
+              className="rounded border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-800 focus:border-blue-600 focus:outline-none"
+            >
+              <option value="All">All Statuses</option>
+              {STATUS_FILTER_OPTIONS.map((status) => (
+                <option key={status} value={status}>
+                  {status}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
 
-        <div className="flex items-center gap-2">
-          <ColumnSelector
-            columns={COLUMNS}
-            visibleKeys={visibleColumns}
-            onToggle={toggleColumn}
-          />
-          <button
-            type="button"
-            onClick={handleExportCsv}
-            className="inline-flex items-center gap-1.5 rounded border border-neutral-300 bg-white px-2.5 py-1.5 text-xs font-medium text-neutral-800 hover:bg-neutral-50"
-          >
-            <Download className="w-3.5 h-3.5 text-neutral-600" />
-            Export CSV
-          </button>
-        </div>
+        {activeView === 'clients' && (
+          <div className="flex items-center gap-2">
+            <ColumnSelector
+              columns={COLUMNS}
+              visibleKeys={visibleColumns}
+              onToggle={toggleColumn}
+            />
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              className="inline-flex items-center gap-1.5 rounded border border-neutral-300 bg-white px-2.5 py-1.5 text-xs font-medium text-neutral-800 hover:bg-neutral-50"
+            >
+              <Download className="w-3.5 h-3.5 text-neutral-600" />
+              Export CSV
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Table */}
+      {activeView !== 'clients' ? (
+        <div className="overflow-hidden rounded-md border border-neutral-200 bg-white">
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left">
+              <thead>
+                <tr className="border-b border-neutral-200 bg-neutral-50 text-[11px] font-semibold uppercase tracking-wide text-neutral-600">
+                  <th className="sticky left-0 z-20 w-[140px] min-w-[140px] bg-neutral-50 px-3 py-2.5 whitespace-nowrap">
+                    Employee ID
+                  </th>
+                  <th className="sticky left-[140px] z-20 min-w-[170px] bg-neutral-50 px-3 py-2.5 whitespace-nowrap border-r border-neutral-200 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)]">
+                    Employee Name
+                  </th>
+                  <th className="px-3 py-2.5 whitespace-nowrap">Designation</th>
+                  <th className="px-3 py-2.5 whitespace-nowrap">Department</th>
+                  <th className="px-3 py-2.5 whitespace-nowrap">Client</th>
+                  <th className="px-3 py-2.5 whitespace-nowrap">PO Number</th>
+                  <th className="px-3 py-2.5 whitespace-nowrap">Reporting Manager</th>
+                  <th className="px-3 py-2.5 whitespace-nowrap">Billing Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-neutral-200 text-xs">
+                {paginatedEmployeeRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} className="px-3 py-10 text-center text-neutral-500">
+                      No employees found matching your criteria.
+                    </td>
+                  </tr>
+                ) : (
+                  paginatedEmployeeRows.map((emp) => {
+                    const primaryClient = emp.clients[0];
+                    const extraClientsCount = emp.clients.length - 1;
+                    const primaryPo = emp.poNumbers[0];
+                    const extraPosCount = emp.poNumbers.length - 1;
+                    return (
+                      <tr key={emp.employeeId} className="group hover:bg-neutral-50">
+                        <td className="sticky left-0 z-10 w-[140px] min-w-[140px] bg-white group-hover:bg-neutral-50 px-3 py-2.5 font-medium text-neutral-900 whitespace-nowrap">
+                          {emp.employeeId}
+                        </td>
+                        <td className="sticky left-[140px] z-10 min-w-[170px] bg-white group-hover:bg-neutral-50 px-3 py-2.5 whitespace-nowrap border-r border-neutral-200 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)]">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (emp.masterRecord) setProfileEmployee(emp.masterRecord);
+                            }}
+                            className="font-medium text-blue-700 hover:underline text-left"
+                          >
+                            {emp.employeeName}
+                          </button>
+                        </td>
+                        <td className="px-3 py-2.5 text-neutral-700 whitespace-nowrap">
+                          {emp.designation}
+                        </td>
+                        <td className="px-3 py-2.5 text-neutral-700 whitespace-nowrap">
+                          {emp.department}
+                        </td>
+                        <td className="px-3 py-2.5 whitespace-nowrap">
+                          {primaryClient ? (
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => navigate(`/clients/${primaryClient.routeId}`)}
+                                className="font-medium text-blue-700 hover:underline"
+                              >
+                                {primaryClient.clientName}
+                              </button>
+                              {extraClientsCount > 0 && (
+                                <span
+                                  title={emp.clients.map((c) => c.clientName).join(', ')}
+                                  className="inline-flex items-center rounded bg-neutral-100 px-1.5 py-0.5 text-[10px] font-medium text-neutral-600"
+                                >
+                                  +{extraClientsCount}
+                                </span>
+                              )}
+                            </div>
+                          ) : (
+                            '—'
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 font-medium text-neutral-900 whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            <span>{primaryPo || '—'}</span>
+                            {extraPosCount > 0 && (
+                              <span
+                                title={emp.poNumbers.join(', ')}
+                                className="inline-flex items-center rounded bg-neutral-100 px-1.5 py-0.5 text-[10px] font-medium text-neutral-600"
+                              >
+                                +{extraPosCount}
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2.5 text-neutral-700 whitespace-nowrap">
+                          {emp.reportingManager}
+                        </td>
+                        <td className="px-3 py-2.5 whitespace-nowrap">
+                          <span
+                            className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+                              emp.isBillable
+                                ? 'border-green-200 bg-green-50 text-green-700'
+                                : 'border-neutral-200 bg-neutral-100 text-neutral-600'
+                            }`}
+                          >
+                            {emp.isBillable ? 'Billable' : 'Non-Billable'}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          <Pagination
+            currentPage={safePage}
+            pageSize={pageSize}
+            totalItems={allocatedEmployeeRows.length}
+            onPageChange={setPage}
+            onPageSizeChange={(size) => {
+              setPageSize(size);
+              setPage(1);
+            }}
+          />
+        </div>
+      ) : (
       <div className="overflow-hidden rounded-md border border-neutral-200 bg-white">
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left">
@@ -703,23 +864,7 @@ export const ClientsPage: React.FC = () => {
           }}
         />
       </div>
-
-      {/* Add / Edit Client Drawer */}
-      <ClientFormDrawer
-        open={formOpen}
-        onClose={() => {
-          setFormOpen(false);
-          setEditingClient(null);
-        }}
-        clientIdPreview={nextClientIdPreview}
-        editingClient={editingClient}
-        onSave={(form) => {
-          if (editingClient) {
-            return updateClient(editingClient.id, form);
-          }
-          return addClient(form);
-        }}
-      />
+      )}
 
       {/* View Client Details Centered Modal */}
       {viewingClient && (
@@ -846,8 +991,7 @@ export const ClientsPage: React.FC = () => {
                 onClick={() => {
                   const target = viewingClient;
                   setViewingClientId(null);
-                  setEditingClient(target);
-                  setFormOpen(true);
+                  navigate(`/clients/${target.id}/edit`);
                 }}
                 className="rounded bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
               >
