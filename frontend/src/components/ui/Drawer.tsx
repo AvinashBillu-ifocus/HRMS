@@ -9,6 +9,7 @@ interface DrawerProps {
   widthClass?: string;
   children: React.ReactNode;
   footer?: React.ReactNode;
+  centered?: boolean;
 }
 
 export const Drawer: React.FC<DrawerProps> = ({
@@ -19,6 +20,7 @@ export const Drawer: React.FC<DrawerProps> = ({
   widthClass = 'max-w-xl',
   children,
   footer,
+  centered = false,
 }) => {
   useEffect(() => {
     if (!open) return;
@@ -32,7 +34,13 @@ export const Drawer: React.FC<DrawerProps> = ({
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end">
+    <div
+      className={
+        centered
+          ? 'fixed inset-0 z-[100] flex items-center justify-center p-4'
+          : 'fixed inset-0 z-50 flex justify-end'
+      }
+    >
       <div
         className="fixed inset-0 bg-black/35"
         onClick={onClose}
@@ -42,7 +50,9 @@ export const Drawer: React.FC<DrawerProps> = ({
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className={`relative z-10 flex h-full w-full ${widthClass} flex-col bg-white border-l border-neutral-200 shadow-2xl`}
+        className={centered
+          ? `relative z-10 flex max-h-[90vh] w-full ${widthClass} flex-col rounded-md border border-neutral-200 bg-white shadow-2xl`
+          : `relative z-10 flex h-full w-full ${widthClass} flex-col bg-white border-l border-neutral-200 shadow-2xl`}
       >
         <div className="flex items-start justify-between gap-4 border-b border-neutral-200 px-5 py-3.5">
           <div className="min-w-0">
