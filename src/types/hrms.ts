@@ -99,7 +99,47 @@ export interface POReminderHistoryEntry {
   dismissedAt?: string;
 }
 
-export interface ClientFormData {
+export interface ClientExtendedFields {
+  legalName?: string;
+  kind?: string;
+  shortName?: string;
+  industry?: string;
+  website?: string;
+  emailDomains?: string;
+  addressLine1?: string;
+  addressLine2?: string;
+  city?: string;
+  state?: string;
+  pinCode?: string;
+  country?: string;
+  servingLocations?: string;
+  panNo?: string;
+  placeOfSupply?: string;
+  billingLegalEntity?: string;
+  currency?: string;
+  businessUnit?: string;
+  invoiceDelivery?: string;
+  paymentTermsDays?: string;
+  notes?: string;
+  timesheetFillingMode?: string;
+  timesheetFormat?: string;
+  timesheetApprovalMode?: string;
+  workweek?: string;
+  holidayCalendar?: string;
+  followWhoFillsTimesheet?: boolean;
+  timesheetRemarks?: string;
+  invoicePreparation?: string;
+  invoiceBulkMode?: string;
+  invoicingApplies?: string[];
+  adm?: string;
+  accountManager?: string;
+  pnlOwner?: string;
+  defaultReportingManager?: string;
+  defaultTimesheetManager?: string;
+  accessTemplate?: string;
+}
+
+export interface ClientFormData extends ClientExtendedFields {
   clientName: string;
   location: string;
   agreementStartDate: string;
@@ -110,7 +150,7 @@ export interface ClientFormData {
   status: ClientStatus;
 }
 
-export interface Client {
+export interface Client extends ClientExtendedFields {
   id: string;
   clientId: string;
   clientName: string;
@@ -334,6 +374,128 @@ export interface MasterEmployee {
   updatedAt: string;
 }
 
+export type TimesheetEntryCode = '8hrs' | 'SL' | 'AL' | 'ONL';
+
+export type TimesheetStatus =
+  | 'Draft'
+  | 'Employee Submitted'
+  | 'Finance Review'
+  | 'Returned to Employee'
+  | 'Finance Verified'
+  | 'Manager Approval'
+  | 'Client Approval'
+  | 'Approved'
+  | 'Rejected';
+
+export interface TimesheetAuditEntry {
+  id: string;
+  action:
+    | 'Draft Generated'
+    | 'Draft Saved'
+    | 'Submitted'
+    | 'Resubmitted'
+    | 'Entry Corrected'
+    | 'Returned to Employee'
+    | 'Finance Verified'
+    | 'Forwarded to Manager'
+    | 'Approved'
+    | 'Rejected';
+  dateKey?: string;
+  oldValue?: string;
+  newValue?: string;
+  modifiedBy: string;
+  modifiedAt: string;
+  reason?: string;
+}
+
+export interface TimesheetRecord {
+  id: string;
+  month: string; // YYYY-MM
+  employeeRecordId: string;
+  employeeId: string;
+  employeeName: string;
+  designation: string;
+  department: string;
+  reportingManager: string;
+  status: TimesheetStatus;
+  entries: Record<string, TimesheetEntryCode | ''>;
+  employeeEntries?: Record<string, TimesheetEntryCode | ''>;
+  submittedByEmployeeId: string;
+  submittedByEmployeeName: string;
+  submittedAt?: string;
+  financeRemarks?: string;
+  financeReviewedBy?: string;
+  financeVerifiedAt?: string;
+  managerRemarks?: string;
+  managerReviewedBy?: string;
+  managerReviewedAt?: string;
+  clientRemarks?: string;
+  clientReviewedBy?: string;
+  clientReviewedAt?: string;
+  auditHistory: TimesheetAuditEntry[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ClientTemplateColumnMode = 'editable' | 'readonly' | 'calculated';
+
+export interface ClientTemplateColumnConfig {
+  id: string;
+  header: string;
+  mode: ClientTemplateColumnMode;
+  options?: string[];
+  formula?: string;
+}
+
+export interface ClientTemplateSheet {
+  name: string;
+  headers: string[];
+  sampleRows: (string | number)[][];
+  columns: ClientTemplateColumnConfig[];
+}
+
+export interface ClientTimesheetTemplate {
+  id: string;
+  clientId: string;
+  clientName: string;
+  month?: string;
+  templateName: string;
+  version: number;
+  isActive: boolean;
+  fileName: string;
+  sheets: ClientTemplateSheet[];
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ClientTimesheetSubmission {
+  id: string;
+  month: string;
+  clientId: string;
+  clientName: string;
+  templateId: string;
+  templateName: string;
+  templateVersion: number;
+  employeeRecordId: string;
+  employeeId: string;
+  employeeName: string;
+  reportingManager: string;
+  status: TimesheetStatus;
+  rows: Record<string, string | number>[];
+  submittedByEmployeeId: string;
+  submittedByEmployeeName: string;
+  submittedAt?: string;
+  financeRemarks?: string;
+  financeReviewedBy?: string;
+  financeVerifiedAt?: string;
+  managerRemarks?: string;
+  managerReviewedBy?: string;
+  managerReviewedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface ToastMessage {
   id: string;
   type: 'success' | 'error' | 'info';
@@ -348,6 +510,9 @@ export interface HRMSState {
   clients: Client[];
   purchaseOrders: PurchaseOrder[];
   poReminderHistory: POReminderHistoryEntry[];
+  timesheets: TimesheetRecord[];
+  clientTemplates: ClientTimesheetTemplate[];
+  clientTimesheetSubmissions: ClientTimesheetSubmission[];
   changeRequests: EmployeeChangeRequest[];
   emailLogs: SimulatedEmailLog[];
   counters: {

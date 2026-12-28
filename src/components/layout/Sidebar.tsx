@@ -1,6 +1,16 @@
-import React from 'react';
-import { NavLink } from 'react-router-dom';
-import { Building2, ClipboardList, FileText, UserCheck, Users, X } from 'lucide-react';
+import React, { useState } from 'react';
+import { NavLink, useLocation } from 'react-router-dom';
+import {
+  Building2,
+  CalendarClock,
+  ChevronDown,
+  ChevronRight,
+  ClipboardList,
+  FileText,
+  UserCheck,
+  Users,
+  X,
+} from 'lucide-react';
 
 interface SidebarProps {
   mobileOpen: boolean;
@@ -15,11 +25,24 @@ const NAV_ITEMS = [
   { to: '/po', label: 'PO', icon: ClipboardList },
 ];
 
+const TIMESHEET_SUBMENU = [
+  { to: '/timesheets', label: 'Timesheets' },
+  { to: '/timesheet-approvals', label: 'Timesheet Approvals' },
+  { to: '/client-timesheet', label: 'Client Timesheet' },
+];
+
 export const Sidebar: React.FC<SidebarProps> = ({ mobileOpen, onCloseMobile }) => {
+  const location = useLocation();
+  const isTimesheetRoute =
+    location.pathname.startsWith('/timesheets') ||
+    location.pathname.startsWith('/timesheet-approvals') ||
+    location.pathname.startsWith('/client-timesheet');
+  const [timesheetsOpen, setTimesheetsOpen] = useState(true);
+
   const sidebarContent = (
-    <div className="flex h-full w-60 flex-col border-r border-neutral-200 bg-white">
+    <div className="flex h-full w-60 flex-col border-r border-slate-200/80 bg-white">
       {/* Brand Logo */}
-      <div className="flex h-14 items-center justify-between border-b border-neutral-200 px-4">
+      <div className="flex h-14 items-center justify-between border-b border-slate-200/80 px-4">
         <div className="flex items-center gap-2.5">
           <div className="flex h-8 w-8 items-center justify-center rounded bg-blue-600 text-white font-bold text-sm tracking-tight">
             iF
@@ -51,10 +74,10 @@ export const Sidebar: React.FC<SidebarProps> = ({ mobileOpen, onCloseMobile }) =
             to={to}
             onClick={onCloseMobile}
             className={({ isActive }) =>
-              `flex items-center gap-2.5 rounded px-3 py-2 text-[13px] font-medium transition-colors ${
+              `flex items-center gap-2.5 rounded-lg px-3 py-2 text-[13px] font-medium transition-colors ${
                 isActive
-                  ? 'bg-blue-50 text-blue-700 border-l-2 border-blue-600'
-                  : 'text-neutral-700 hover:bg-neutral-100 hover:text-neutral-950 border-l-2 border-transparent'
+                  ? 'bg-blue-50 text-blue-600'
+                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
               }`
             }
           >
@@ -62,6 +85,50 @@ export const Sidebar: React.FC<SidebarProps> = ({ mobileOpen, onCloseMobile }) =
             <span className="truncate">{label}</span>
           </NavLink>
         ))}
+
+        {/* Timesheets Group with exact 2 submenu items */}
+        <div className="pt-1">
+          <button
+            type="button"
+            onClick={() => setTimesheetsOpen((prev) => !prev)}
+            className={`flex w-full items-center justify-between rounded px-3 py-2 text-[13px] font-medium transition-colors border-l-2 ${
+              isTimesheetRoute
+                ? 'text-blue-700 bg-blue-50/60 border-blue-600'
+                : 'text-neutral-700 hover:bg-neutral-100 hover:text-neutral-950 border-transparent'
+            }`}
+          >
+            <span className="flex items-center gap-2.5">
+              <CalendarClock className="w-4 h-4 shrink-0" />
+              <span className="truncate">Timesheets</span>
+            </span>
+            {timesheetsOpen ? (
+              <ChevronDown className="w-3.5 h-3.5 shrink-0 text-neutral-400" />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5 shrink-0 text-neutral-400" />
+            )}
+          </button>
+
+          {timesheetsOpen && (
+            <div className="mt-1 ml-6 space-y-1 border-l border-neutral-200 pl-2.5">
+              {TIMESHEET_SUBMENU.map((sub) => (
+                <NavLink
+                  key={sub.to}
+                  to={sub.to}
+                  onClick={onCloseMobile}
+                  className={({ isActive }) =>
+                    `block rounded px-2.5 py-1.5 text-[12px] font-medium transition-colors ${
+                      isActive
+                        ? 'bg-blue-50 text-blue-700'
+                        : 'text-neutral-600 hover:bg-neutral-100 hover:text-neutral-950'
+                    }`
+                  }
+                >
+                  {sub.label}
+                </NavLink>
+              ))}
+            </div>
+          )}
+        </div>
       </nav>
 
       {/* Logged-in User Profile */}

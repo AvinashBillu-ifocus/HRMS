@@ -4,6 +4,10 @@ import type {
   CandidateFormData,
   Client,
   ClientFormData,
+  ClientTemplateColumnConfig,
+  ClientTemplateSheet,
+  ClientTimesheetSubmission,
+  ClientTimesheetTemplate,
   EmployeeChangeRequest,
   EmployeeDocument,
   HRMSState,
@@ -16,6 +20,8 @@ import type {
   PurchaseOrder,
   SimulatedEmailLog,
   StoredFileRef,
+  TimesheetEntryCode,
+  TimesheetRecord,
   ToastMessage,
 } from '../types/hrms';
 import { deleteFileFromStore } from '../services/fileStore';
@@ -30,7 +36,13 @@ import {
   saveHRMSState,
 } from '../services/storageService';
 import { convertAmountToIndianWords } from '../utils/numberToWords';
-import { getFullName, isOfferReminderDue } from '../utils/formatters';
+import { formatDate, getFullName, isOfferReminderDue } from '../utils/formatters';
+import {
+  createEmptyEntriesForMonth,
+  formatMonthLabel,
+  getMandatoryWorkingDates,
+  getMonthWorkingDates,
+} from '../utils/timesheetUtils';
 import {
   buildDocumentsRequestEmail,
   buildEmploymentLetterEmailContent,
@@ -115,6 +127,77 @@ interface HRMSContextValue {
     allocationId: string,
     thresholdDays: POReminderThreshold,
   ) => void;
+  generateDraftTimesheetsForMonth: (
+    month: string,
+    employeeRecordId?: string,
+  ) => { createdCount: number; skippedCount: number };
+  saveTimesheetDraft: (timesheetId: string, entries: Record<string, TimesheetEntryCode | ''>) => void;
+  submitTimesheet: (
+    timesheetId: string,
+    entries: Record<string, TimesheetEntryCode | ''>,
+  ) => { success: boolean; missingDates?: string[]; error?: string };
+  correctTimesheetEntry: (
+    timesheetId: string,
+    dateKey: string,
+    newValue: TimesheetEntryCode | '',
+    reason?: string,
+  ) => { success: boolean; error?: string };
+  returnTimesheetToEmployee: (
+    timesheetId: string,
+    remarks: string,
+  ) => { success: boolean; error?: string };
+  verifyAndForwardTimesheet: (
+    timesheetId: string,
+    remarks?: string,
+  ) => { success: boolean; error?: string };
+  reviewTimesheetByManager: (
+    timesheetId: string,
+    decision: 'Approved' | 'Rejected',
+    remarks: string,
+  ) => { success: boolean; error?: string };
+  reviewTimesheetByClient: (
+    timesheetId: string,
+    decision: 'Approved' | 'Rejected',
+    remarks: string,
+    clientReviewer?: string,
+  ) => { success: boolean; error?: string };
+  saveClientTemplate: (input: {
+    clientId: string;
+    month?: string;
+    templateName: string;
+    fileName: string;
+    sheets: ClientTemplateSheet[];
+    setActive?: boolean;
+  }) => { success: boolean; template?: ClientTimesheetTemplate; error?: string };
+  setActiveClientTemplate: (templateId: string) => void;
+  updateClientTemplateColumns: (
+    templateId: string,
+    sheetIndex: number,
+    columns: ClientTemplateColumnConfig[],
+  ) => void;
+  generateClientTimesheetDrafts: (
+    clientId: string,
+    month: string,
+    employeeRecordId?: string,
+  ) => { createdCount: number; skippedCount: number };
+  saveClientTimesheetDraft: (
+    submissionId: string,
+    rows: Record<string, string | number>[],
+  ) => void;
+  submitClientTimesheet: (
+    submissionId: string,
+    rows: Record<string, string | number>[],
+  ) => { success: boolean; error?: string };
+  reviewClientTimesheetFinance: (
+    submissionId: string,
+    decision: 'Return' | 'Verify',
+    remarks: string,
+  ) => { success: boolean; error?: string };
+  reviewClientTimesheetManager: (
+    submissionId: string,
+    decision: 'Approved' | 'Rejected',
+    remarks: string,
+  ) => { success: boolean; error?: string };
 }
 
 const HRMSContext = createContext<HRMSContextValue | undefined>(undefined);
@@ -566,30 +649,30 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
             history: [
               ...(candidate.generatedOffer
                 ? [
-                    createHistoryEntry(
-                      'Offer letter generated',
-                      candidate.generatedOffer.fileName,
-                      candidate.generatedOffer.generatedAt,
-                    ),
-                  ]
+                  createHistoryEntry(
+                    'Offer letter generated',
+                    candidate.generatedOffer.fileName,
+                    candidate.generatedOffer.generatedAt,
+                  ),
+                ]
                 : []),
               ...(candidate.offerSentAt
                 ? [
-                    createHistoryEntry(
-                      'Offer letter sent',
-                      `Sent to ${candidate.email}`,
-                      candidate.offerSentAt,
-                    ),
-                  ]
+                  createHistoryEntry(
+                    'Offer letter sent',
+                    `Sent to ${candidate.email}`,
+                    candidate.offerSentAt,
+                  ),
+                ]
                 : []),
               ...(candidate.reminderSentAt
                 ? [
-                    createHistoryEntry(
-                      'Offer reminder email sent',
-                      `Sent to ${candidate.email}`,
-                      candidate.reminderSentAt,
-                    ),
-                  ]
+                  createHistoryEntry(
+                    'Offer reminder email sent',
+                    `Sent to ${candidate.email}`,
+                    candidate.reminderSentAt,
+                  ),
+                ]
                 : []),
               createHistoryEntry('Offer accepted', 'Candidate accepted the offer via response page.', nowIso),
               createHistoryEntry(
@@ -962,7 +1045,7 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
             documentsReceivedAt: allMandatoryVerified ? jc.documentsReceivedAt || nowIso : jc.documentsReceivedAt,
             joiningStatus:
               allMandatoryVerified &&
-              (jc.joiningStatus === 'Email for Documents' || jc.joiningStatus === 'Awaiting Documents')
+                (jc.joiningStatus === 'Email for Documents' || jc.joiningStatus === 'Awaiting Documents')
                 ? 'Employment Letter'
                 : jc.joiningStatus,
             history: nextHistory,
@@ -1054,57 +1137,57 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 
   const sendDocumentsRequestEmail = useCallback(
-     (
-       id: string,
-       subject: string,
-       body: string,
-       selectedDocIds?: string[],
-     ): { success: boolean; error?: string } => {
-       const candidate = state.joiningCandidates.find((jc) => jc.id === id);
-       if (!candidate) return { success: false, error: 'Candidate not found.' };
+    (
+      id: string,
+      subject: string,
+      body: string,
+      selectedDocIds?: string[],
+    ): { success: boolean; error?: string } => {
+      const candidate = state.joiningCandidates.find((jc) => jc.id === id);
+      if (!candidate) return { success: false, error: 'Candidate not found.' };
 
-       const nowIso = new Date().toISOString();
-       const emailDefaults = buildDocumentsRequestEmail(candidate);
+      const nowIso = new Date().toISOString();
+      const emailDefaults = buildDocumentsRequestEmail(candidate);
 
-       const selected = selectedDocIds && selectedDocIds.length > 0 ? selectedDocIds : candidate.documentChecks.map((d) => d.id);
-       const selectedDocs = candidate.documentChecks.filter((d) => selected.includes(d.id));
-       const forms = selectedDocs.map((d) => d.label);
+      const selected = selectedDocIds && selectedDocIds.length > 0 ? selectedDocIds : candidate.documentChecks.map((d) => d.id);
+      const selectedDocs = candidate.documentChecks.filter((d) => selected.includes(d.id));
+      const forms = selectedDocs.map((d) => d.label);
 
-       const log: SimulatedEmailLog = {
-         id: `mail-doc-${Date.now()}`,
-         candidateId: candidate.candidateId,
-         to: candidate.email,
-         subject: subject.trim() || emailDefaults.subject,
-         body: body.trim() || emailDefaults.body,
-         type: 'documents_request',
-         sentAt: nowIso,
-         attachments: forms,
-       };
+      const log: SimulatedEmailLog = {
+        id: `mail-doc-${Date.now()}`,
+        candidateId: candidate.candidateId,
+        to: candidate.email,
+        subject: subject.trim() || emailDefaults.subject,
+        body: body.trim() || emailDefaults.body,
+        type: 'documents_request',
+        sentAt: nowIso,
+        attachments: forms,
+      };
 
-       setState((prev) => ({
-         ...prev,
-         joiningCandidates: prev.joiningCandidates.map((jc) =>
-           jc.id === id
-             ? {
-               ...jc,
-               joiningStatus: 'Awaiting Documents',
-               documentsToken: jc.documentsToken || `doc-${jc.candidateId.toLowerCase()}`,
-               sentDocumentIds: selected,
-               documentsEmailSentAt: nowIso,
-               history: [
-                 ...(jc.history || []),
-                 createHistoryEntry(
-                   'Document request email sent',
-                   `Sent to ${jc.email} with ${selectedDocs.length} attachment(s) and submission link.`,
-                   nowIso,
-                 ),
-               ],
-               updatedAt: nowIso,
-             }
-             : jc,
-         ),
-         emailLogs: [log, ...prev.emailLogs],
-       }));
+      setState((prev) => ({
+        ...prev,
+        joiningCandidates: prev.joiningCandidates.map((jc) =>
+          jc.id === id
+            ? {
+              ...jc,
+              joiningStatus: 'Awaiting Documents',
+              documentsToken: jc.documentsToken || `doc-${jc.candidateId.toLowerCase()}`,
+              sentDocumentIds: selected,
+              documentsEmailSentAt: nowIso,
+              history: [
+                ...(jc.history || []),
+                createHistoryEntry(
+                  'Document request email sent',
+                  `Sent to ${jc.email} with ${selectedDocs.length} attachment(s) and submission link.`,
+                  nowIso,
+                ),
+              ],
+              updatedAt: nowIso,
+            }
+            : jc,
+        ),
+        emailLogs: [log, ...prev.emailLogs],
+      }));
 
       pushToast(
         'success',
@@ -1631,6 +1714,7 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       );
 
       const newClient: Client = {
+        ...form,
         id: `clt-${Date.now()}`,
         clientId,
         clientName: form.clientName.trim(),
@@ -1703,21 +1787,22 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         clients: prev.clients.map((c) =>
           c.id === id
             ? {
-                ...c,
-                clientName: form.clientName.trim(),
-                location: form.location.trim(),
-                agreementStartDate: form.agreementStartDate,
-                agreementEndDate: form.agreementEndDate,
-                contactPerson: form.contactPerson.trim(),
-                email: form.email.trim(),
-                gstNo: normalizedGst,
-                status: form.status,
-                history: [
-                  ...(c.history || []),
-                  createHistoryEntry('Client updated', 'Client details updated.', nowIso),
-                ],
-                updatedAt: nowIso,
-              }
+              ...c,
+              ...form,
+              clientName: form.clientName.trim(),
+              location: form.location.trim(),
+              agreementStartDate: form.agreementStartDate,
+              agreementEndDate: form.agreementEndDate,
+              contactPerson: form.contactPerson.trim(),
+              email: form.email.trim(),
+              gstNo: normalizedGst,
+              status: form.status,
+              history: [
+                ...(c.history || []),
+                createHistoryEntry('Client updated', 'Client details updated.', nowIso),
+              ],
+              updatedAt: nowIso,
+            }
             : c,
         ),
       }));
@@ -1740,18 +1825,18 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         clients: prev.clients.map((c) =>
           c.id === id
             ? {
-                ...c,
-                status: nextStatus,
-                history: [
-                  ...(c.history || []),
-                  createHistoryEntry(
-                    `Client ${nextStatus === 'Active' ? 'activated' : 'deactivated'}`,
-                    `Status changed to ${nextStatus}.`,
-                    nowIso,
-                  ),
-                ],
-                updatedAt: nowIso,
-              }
+              ...c,
+              status: nextStatus,
+              history: [
+                ...(c.history || []),
+                createHistoryEntry(
+                  `Client ${nextStatus === 'Active' ? 'activated' : 'deactivated'}`,
+                  `Status changed to ${nextStatus}.`,
+                  nowIso,
+                ),
+              ],
+              updatedAt: nowIso,
+            }
             : c,
         ),
       }));
@@ -1775,28 +1860,28 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         clients: prev.clients.map((c) =>
           c.id === clientId
             ? {
-                ...c,
-                documents: [
-                  {
-                    id: `cdoc-${Date.now()}`,
-                    name: fileRef.fileName,
-                    fileId: fileRef.fileId,
-                    mimeType: fileRef.mimeType,
-                    size: fileRef.size,
-                    uploadedAt: nowIso,
-                  },
-                  ...(c.documents || []),
-                ],
-                history: [
-                  ...(c.history || []),
-                  createHistoryEntry(
-                    'Document uploaded',
-                    `Uploaded "${fileRef.fileName}".`,
-                    nowIso,
-                  ),
-                ],
-                updatedAt: nowIso,
-              }
+              ...c,
+              documents: [
+                {
+                  id: `cdoc-${Date.now()}`,
+                  name: fileRef.fileName,
+                  fileId: fileRef.fileId,
+                  mimeType: fileRef.mimeType,
+                  size: fileRef.size,
+                  uploadedAt: nowIso,
+                },
+                ...(c.documents || []),
+              ],
+              history: [
+                ...(c.history || []),
+                createHistoryEntry(
+                  'Document uploaded',
+                  `Uploaded "${fileRef.fileName}".`,
+                  nowIso,
+                ),
+              ],
+              updatedAt: nowIso,
+            }
             : c,
         ),
       }));
@@ -1969,28 +2054,28 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         purchaseOrders: prev.purchaseOrders.map((p) =>
           p.id === id
             ? {
-                ...p,
-                poId: form.poId.trim() || p.poId,
-                poNumber: form.poNumber.trim(),
-                poType: form.poType,
-                clientId: client.clientId,
-                clientName: client.clientName,
-                project: form.project.trim() || p.project,
-                poStartDate: form.poStartDate,
-                poEndDate: form.poEndDate,
-                amount: Number.isFinite(parsedAmount) ? parsedAmount : p.amount,
-                status: form.status,
-                allocations: buildAllocations(form),
-                history: [
-                  ...(p.history || []),
-                  createHistoryEntry(
-                    'PO updated',
-                    `Updated ${form.poType} PO details (${form.allocations.length} employee allocation(s)).`,
-                    nowIso,
-                  ),
-                ],
-                updatedAt: nowIso,
-              }
+              ...p,
+              poId: form.poId.trim() || p.poId,
+              poNumber: form.poNumber.trim(),
+              poType: form.poType,
+              clientId: client.clientId,
+              clientName: client.clientName,
+              project: form.project.trim() || p.project,
+              poStartDate: form.poStartDate,
+              poEndDate: form.poEndDate,
+              amount: Number.isFinite(parsedAmount) ? parsedAmount : p.amount,
+              status: form.status,
+              allocations: buildAllocations(form),
+              history: [
+                ...(p.history || []),
+                createHistoryEntry(
+                  'PO updated',
+                  `Updated ${form.poType} PO details (${form.allocations.length} employee allocation(s)).`,
+                  nowIso,
+                ),
+              ],
+              updatedAt: nowIso,
+            }
             : p,
         ),
       }));
@@ -2011,28 +2096,28 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         purchaseOrders: prev.purchaseOrders.map((p) =>
           p.id === poId
             ? {
-                ...p,
-                documents: [
-                  {
-                    id: `podoc-${Date.now()}`,
-                    name: fileRef.fileName,
-                    fileId: fileRef.fileId,
-                    mimeType: fileRef.mimeType,
-                    size: fileRef.size,
-                    uploadedAt: nowIso,
-                  },
-                  ...(p.documents || []),
-                ],
-                history: [
-                  ...(p.history || []),
-                  createHistoryEntry(
-                    'PO document uploaded',
-                    `Uploaded "${fileRef.fileName}".`,
-                    nowIso,
-                  ),
-                ],
-                updatedAt: nowIso,
-              }
+              ...p,
+              documents: [
+                {
+                  id: `podoc-${Date.now()}`,
+                  name: fileRef.fileName,
+                  fileId: fileRef.fileId,
+                  mimeType: fileRef.mimeType,
+                  size: fileRef.size,
+                  uploadedAt: nowIso,
+                },
+                ...(p.documents || []),
+              ],
+              history: [
+                ...(p.history || []),
+                createHistoryEntry(
+                  'PO document uploaded',
+                  `Uploaded "${fileRef.fileName}".`,
+                  nowIso,
+                ),
+              ],
+              updatedAt: nowIso,
+            }
             : p,
         ),
       }));
@@ -2055,18 +2140,18 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const updatedPOs = prev.purchaseOrders.map((p) =>
           p.id === poId
             ? {
-                ...p,
-                status: 'Renewal In Progress' as const,
-                history: [
-                  ...(p.history || []),
-                  createHistoryEntry(
-                    'Renewal marked in progress',
-                    'PO status updated to Renewal In Progress.',
-                    nowIso,
-                  ),
-                ],
-                updatedAt: nowIso,
-              }
+              ...p,
+              status: 'Renewal In Progress' as const,
+              history: [
+                ...(p.history || []),
+                createHistoryEntry(
+                  'Renewal marked in progress',
+                  'PO status updated to Renewal In Progress.',
+                  nowIso,
+                ),
+              ],
+              updatedAt: nowIso,
+            }
             : p,
         );
 
@@ -2183,6 +2268,853 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
     state.purchaseOrders,
   ).poNumber;
 
+  const generateDraftTimesheetsForMonth = useCallback(
+    (month: string, employeeRecordId?: string): { createdCount: number; skippedCount: number } => {
+      const nowIso = new Date().toISOString();
+      const monthLabel = formatMonthLabel(month);
+      const activeEmployees = state.masterEmployees.filter(
+        (e) => e.employmentStatus === 'Active',
+      );
+      const existingEmpIds = new Set(
+        state.timesheets.filter((t) => t.month === month).map((t) => t.employeeRecordId),
+      );
+
+      if (employeeRecordId && employeeRecordId !== 'ALL') {
+        const targetEmp = activeEmployees.find((e) => e.id === employeeRecordId);
+        if (!targetEmp) {
+          pushToast('error', 'Only active employees can receive a draft timesheet');
+          return { createdCount: 0, skippedCount: 0 };
+        }
+        const fullName = getFullName(targetEmp);
+        if (existingEmpIds.has(targetEmp.id)) {
+          pushToast(
+            'info',
+            `Timesheet already sent to ${fullName}`,
+          );
+          return { createdCount: 0, skippedCount: 1 };
+        }
+        const singleDraft: TimesheetRecord = {
+          id: `ts-${Date.now()}-${targetEmp.id}-${Math.random().toString(36).slice(2, 6)}`,
+          month,
+          employeeRecordId: targetEmp.id,
+          employeeId: targetEmp.employeeId,
+          employeeName: fullName,
+          designation: targetEmp.designation,
+          department: targetEmp.department,
+          reportingManager: targetEmp.reportingManager,
+          status: 'Draft',
+          entries: createEmptyEntriesForMonth(month),
+          submittedByEmployeeId: targetEmp.employeeId,
+          submittedByEmployeeName: fullName,
+          auditHistory: [
+            {
+              id: `tsa-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              action: 'Draft Generated',
+              modifiedBy: 'Priya Nair (HR)',
+              modifiedAt: nowIso,
+              reason: 'Month-end draft calendar issued',
+            },
+          ],
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        setState((prev) => ({
+          ...prev,
+          timesheets: [singleDraft, ...prev.timesheets],
+        }));
+        pushToast(
+          'success',
+          `Draft Timesheet sent to ${fullName}`,
+          `${monthLabel} draft timesheet sent.`,
+        );
+        return { createdCount: 1, skippedCount: 0 };
+      }
+
+      const toCreate: TimesheetRecord[] = [];
+      for (const emp of activeEmployees) {
+        if (existingEmpIds.has(emp.id)) continue;
+        const fullName = getFullName(emp);
+        toCreate.push({
+          id: `ts-${Date.now()}-${emp.id}-${Math.random().toString(36).slice(2, 6)}`,
+          month,
+          employeeRecordId: emp.id,
+          employeeId: emp.employeeId,
+          employeeName: fullName,
+          designation: emp.designation,
+          department: emp.department,
+          reportingManager: emp.reportingManager,
+          status: 'Draft',
+          entries: createEmptyEntriesForMonth(month),
+          submittedByEmployeeId: emp.employeeId,
+          submittedByEmployeeName: fullName,
+          auditHistory: [
+            {
+              id: `tsa-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              action: 'Draft Generated',
+              modifiedBy: 'Priya Nair (HR)',
+              modifiedAt: nowIso,
+              reason: 'Month-end draft calendar issued',
+            },
+          ],
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+      }
+
+      const skippedCount = activeEmployees.length - toCreate.length;
+      if (toCreate.length > 0) {
+        setState((prev) => ({
+          ...prev,
+          timesheets: [...toCreate, ...prev.timesheets],
+        }));
+        pushToast(
+          'success',
+          `Draft Timesheets sent to ${toCreate.length} active employee${toCreate.length === 1 ? '' : 's'}`,
+          skippedCount > 0
+            ? `${skippedCount} employee(s) already received ${monthLabel} timesheets.`
+            : `${monthLabel} draft timesheets sent.`,
+        );
+      } else {
+        pushToast(
+          'info',
+          'Timesheets already sent to all active employees',
+          `All ${skippedCount} active employees already have ${monthLabel} timesheets.`,
+        );
+      }
+      return { createdCount: toCreate.length, skippedCount };
+    },
+    [state.masterEmployees, state.timesheets, pushToast],
+  );
+
+  const saveTimesheetDraft = useCallback(
+    (timesheetId: string, entries: Record<string, TimesheetEntryCode | ''>) => {
+      const nowIso = new Date().toISOString();
+      const target = state.timesheets.find((t) => t.id === timesheetId);
+      if (!target) return;
+      setState((prev) => ({
+        ...prev,
+        timesheets: prev.timesheets.map((t) =>
+          t.id === timesheetId
+            ? {
+              ...t,
+              entries: { ...entries },
+              updatedAt: nowIso,
+              auditHistory: [
+                ...t.auditHistory,
+                {
+                  id: `tsa-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                  action: 'Draft Saved',
+                  modifiedBy: t.employeeName,
+                  modifiedAt: nowIso,
+                },
+              ],
+            }
+            : t,
+        ),
+      }));
+      pushToast('success', 'Timesheet draft saved', `${target.employeeName} · ${target.month}`);
+    },
+    [state.timesheets, pushToast],
+  );
+
+  const submitTimesheet = useCallback(
+    (
+      timesheetId: string,
+      entries: Record<string, TimesheetEntryCode | ''>,
+    ): { success: boolean; missingDates?: string[]; error?: string } => {
+      const target = state.timesheets.find((t) => t.id === timesheetId);
+      if (!target) return { success: false, error: 'Timesheet not found.' };
+
+      const workingDates = getMandatoryWorkingDates(target.month);
+      const missingDates = workingDates.filter((d) => !entries[d]);
+      if (missingDates.length > 0) {
+        const msg = `${missingDates.length} working day(s) are missing entries. Complete all working dates before submitting.`;
+        pushToast('error', 'Incomplete timesheet', msg);
+        return { success: false, missingDates, error: msg };
+      }
+
+      const nowIso = new Date().toISOString();
+      const isResubmit = target.status === 'Returned to Employee';
+      setState((prev) => ({
+        ...prev,
+        timesheets: prev.timesheets.map((t) =>
+          t.id === timesheetId
+            ? {
+              ...t,
+              entries: { ...entries },
+              employeeEntries: { ...entries },
+              status: 'Employee Submitted',
+              submittedByEmployeeId: t.employeeId,
+              submittedByEmployeeName: t.employeeName,
+              submittedAt: nowIso,
+              updatedAt: nowIso,
+              auditHistory: [
+                ...t.auditHistory,
+                {
+                  id: `tsa-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                  action: isResubmit ? 'Resubmitted' : 'Submitted',
+                  modifiedBy: t.employeeName,
+                  modifiedAt: nowIso,
+                },
+              ],
+            }
+            : t,
+        ),
+      }));
+      pushToast(
+        'success',
+        isResubmit ? 'Timesheet resubmitted' : 'Timesheet submitted for Finance Review',
+        `${target.employeeName} · ${target.month}`,
+      );
+      return { success: true };
+    },
+    [state.timesheets, pushToast],
+  );
+
+  const correctTimesheetEntry = useCallback(
+    (
+      timesheetId: string,
+      dateKey: string,
+      newValue: TimesheetEntryCode | '',
+      reason = '',
+    ): { success: boolean; error?: string } => {
+      const trimmedReason = reason.trim();
+      const target = state.timesheets.find((t) => t.id === timesheetId);
+      if (!target) return { success: false, error: 'Timesheet not found.' };
+
+      const oldValue = target.entries[dateKey] || 'Unfilled';
+      const displayNewValue = newValue || 'Cleared';
+      if ((target.entries[dateKey] || '') === newValue) {
+        return { success: false, error: 'Selected value matches existing entry.' };
+      }
+
+      const nowIso = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        timesheets: prev.timesheets.map((t) =>
+          t.id === timesheetId
+            ? {
+              ...t,
+              status: t.status === 'Employee Submitted' ? 'Finance Review' : t.status,
+              employeeEntries: t.employeeEntries ?? { ...t.entries },
+              entries: {
+                ...t.entries,
+                [dateKey]: newValue,
+              },
+              financeReviewedBy: 'Finance Team',
+              updatedAt: nowIso,
+              // Preserve submittedByEmployeeId & submittedByEmployeeName as original employee
+              auditHistory: [
+                ...t.auditHistory,
+                {
+                  id: `tsa-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                  action: 'Entry Corrected',
+                  dateKey,
+                  oldValue,
+                  newValue: displayNewValue,
+                  modifiedBy: 'Finance Team',
+                  modifiedAt: nowIso,
+                  reason: trimmedReason || undefined,
+                },
+              ],
+            }
+            : t,
+        ),
+      }));
+      pushToast(
+        'success',
+        'Entry corrected & logged in audit history',
+        `${dateKey}: ${oldValue} → ${newValue} (Original submitter preserved)`,
+      );
+      return { success: true };
+    },
+    [state.timesheets, pushToast],
+  );
+
+  const returnTimesheetToEmployee = useCallback(
+    (timesheetId: string, remarks: string): { success: boolean; error?: string } => {
+      const trimmed = remarks.trim();
+      if (!trimmed) {
+        pushToast('error', 'Remarks are required when returning a timesheet');
+        return { success: false, error: 'Remarks are required.' };
+      }
+      const target = state.timesheets.find((t) => t.id === timesheetId);
+      if (!target) return { success: false, error: 'Timesheet not found.' };
+
+      const nowIso = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        timesheets: prev.timesheets.map((t) =>
+          t.id === timesheetId
+            ? {
+              ...t,
+              status: 'Returned to Employee',
+              financeRemarks: trimmed,
+              financeReviewedBy: 'Finance Team',
+              updatedAt: nowIso,
+              auditHistory: [
+                ...t.auditHistory,
+                {
+                  id: `tsa-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                  action: 'Returned to Employee',
+                  modifiedBy: 'Finance Team',
+                  modifiedAt: nowIso,
+                  reason: trimmed,
+                },
+              ],
+            }
+            : t,
+        ),
+      }));
+      pushToast('info', 'Timesheet returned to employee', `${target.employeeName} · ${target.month}`);
+      return { success: true };
+    },
+    [state.timesheets, pushToast],
+  );
+
+  const verifyAndForwardTimesheet = useCallback(
+    (timesheetId: string, remarks?: string): { success: boolean; error?: string } => {
+      const target = state.timesheets.find((t) => t.id === timesheetId);
+      if (!target) return { success: false, error: 'Timesheet not found.' };
+
+      const missingDates = getMandatoryWorkingDates(target.month).filter((d) => !target.entries[d]);
+      if (missingDates.length > 0) {
+        const msg = `${missingDates.length} working day(s) are still unfilled.`;
+        pushToast('error', 'Cannot verify incomplete timesheet', msg);
+        return { success: false, error: msg };
+      }
+
+      const nowIso = new Date().toISOString();
+      const trimmedRemarks = remarks?.trim();
+      setState((prev) => ({
+        ...prev,
+        timesheets: prev.timesheets.map((t) =>
+          t.id === timesheetId
+            ? {
+              ...t,
+              status: 'Manager Approval',
+              financeRemarks: trimmedRemarks || t.financeRemarks,
+              financeReviewedBy: 'Finance Team',
+              financeVerifiedAt: nowIso,
+              updatedAt: nowIso,
+              auditHistory: [
+                ...t.auditHistory,
+                {
+                  id: `tsa-${Date.now()}-v-${Math.random().toString(36).slice(2, 5)}`,
+                  action: 'Finance Verified',
+                  modifiedBy: 'Finance Team',
+                  modifiedAt: nowIso,
+                  reason: trimmedRemarks || 'Entries verified by Finance',
+                },
+                {
+                  id: `tsa-${Date.now()}-f-${Math.random().toString(36).slice(2, 5)}`,
+                  action: 'Forwarded to Manager',
+                  modifiedBy: 'Finance Team',
+                  modifiedAt: nowIso,
+                  reason: `Assigned to ${t.reportingManager}`,
+                },
+              ],
+            }
+            : t,
+        ),
+      }));
+      pushToast(
+        'success',
+        'Verified & forwarded to Reporting Manager',
+        `${target.employeeName} → ${target.reportingManager}`,
+      );
+      return { success: true };
+    },
+    [state.timesheets, pushToast],
+  );
+
+  const reviewTimesheetByManager = useCallback(
+    (
+      timesheetId: string,
+      decision: 'Approved' | 'Rejected',
+      remarks: string,
+    ): { success: boolean; error?: string } => {
+      const trimmed = remarks.trim();
+      if (decision === 'Rejected' && !trimmed) {
+        pushToast('error', 'Remarks are required when rejecting a timesheet');
+        return { success: false, error: 'Rejection remarks are required.' };
+      }
+      const target = state.timesheets.find((t) => t.id === timesheetId);
+      if (!target) return { success: false, error: 'Timesheet not found.' };
+
+      const nowIso = new Date().toISOString();
+      const nextStatus = decision === 'Approved' ? 'Client Approval' : 'Rejected';
+      setState((prev) => ({
+        ...prev,
+        timesheets: prev.timesheets.map((t) =>
+          t.id === timesheetId
+            ? {
+                ...t,
+                status: nextStatus,
+                managerRemarks: trimmed || undefined,
+                managerReviewedBy: t.reportingManager,
+                managerReviewedAt: nowIso,
+                updatedAt: nowIso,
+                auditHistory: [
+                  ...t.auditHistory,
+                  {
+                    id: `tsa-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                    action: decision,
+                    modifiedBy: t.reportingManager,
+                    modifiedAt: nowIso,
+                    reason:
+                      decision === 'Approved'
+                        ? trimmed || 'Approved & forwarded for Client Approval'
+                        : trimmed || undefined,
+                  },
+                ],
+              }
+            : t,
+        ),
+      }));
+      pushToast(
+        decision === 'Approved' ? 'success' : 'info',
+        decision === 'Approved'
+          ? 'Approved by Manager & forwarded for Client Approval'
+          : 'Timesheet rejected by Manager',
+        `${target.employeeName} · ${target.month}`,
+      );
+      return { success: true };
+    },
+    [state.timesheets, pushToast],
+  );
+
+  const reviewTimesheetByClient = useCallback(
+    (
+      timesheetId: string,
+      decision: 'Approved' | 'Rejected',
+      remarks: string,
+      clientReviewer = 'Client',
+    ): { success: boolean; error?: string } => {
+      const trimmed = remarks.trim();
+      if (decision === 'Rejected' && !trimmed) {
+        pushToast('error', 'Remarks are required when rejecting a timesheet');
+        return { success: false, error: 'Rejection remarks are required.' };
+      }
+      const target = state.timesheets.find((t) => t.id === timesheetId);
+      if (!target) return { success: false, error: 'Timesheet not found.' };
+
+      const nowIso = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        timesheets: prev.timesheets.map((t) =>
+          t.id === timesheetId
+            ? {
+                ...t,
+                status: decision,
+                clientRemarks: trimmed || undefined,
+                clientReviewedBy: clientReviewer,
+                clientReviewedAt: nowIso,
+                updatedAt: nowIso,
+                auditHistory: [
+                  ...t.auditHistory,
+                  {
+                    id: `tsa-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                    action: decision,
+                    modifiedBy: clientReviewer,
+                    modifiedAt: nowIso,
+                    reason: trimmed || (decision === 'Approved' ? 'Client approved timesheet' : undefined),
+                  },
+                ],
+              }
+            : t,
+        ),
+      }));
+      pushToast(
+        decision === 'Approved' ? 'success' : 'info',
+        `Client ${decision.toLowerCase()} timesheet`,
+        `${target.employeeName} · ${target.month}`,
+      );
+      return { success: true };
+    },
+    [state.timesheets, pushToast],
+  );
+
+  const saveClientTemplate = useCallback(
+    (input: {
+      clientId: string;
+      month?: string;
+      templateName: string;
+      fileName: string;
+      sheets: ClientTemplateSheet[];
+      setActive?: boolean;
+    }): { success: boolean; template?: ClientTimesheetTemplate; error?: string } => {
+      const client = state.clients.find((c) => c.clientId === input.clientId || c.id === input.clientId);
+      if (!client) {
+        pushToast('error', 'Please select a valid client');
+        return { success: false, error: 'Client not found.' };
+      }
+      const trimmedName = input.templateName.trim();
+      if (!trimmedName) {
+        pushToast('error', 'Template name is required');
+        return { success: false, error: 'Template name is required.' };
+      }
+      const existingForClient = state.clientTemplates.filter(
+        (t) => t.clientId === client.clientId,
+      );
+      const maxVersion = existingForClient.reduce(
+        (m, t) => (t.templateName.toLowerCase() === trimmedName.toLowerCase() ? Math.max(m, t.version) : m),
+        0,
+      );
+      const nextVersion = maxVersion + 1;
+      const shouldActivate = input.setActive ?? true;
+      const nowIso = new Date().toISOString();
+
+      const newTemplate: ClientTimesheetTemplate = {
+        id: `ctpl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        clientId: client.clientId,
+        clientName: client.clientName,
+        month: input.month,
+        templateName: trimmedName,
+        version: nextVersion,
+        isActive: shouldActivate,
+        fileName: input.fileName,
+        sheets: input.sheets,
+        createdBy: 'Priya Nair (HR)',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      setState((prev) => ({
+        ...prev,
+        clientTemplates: [
+          newTemplate,
+          ...prev.clientTemplates.map((t) =>
+            shouldActivate &&
+            t.clientId === client.clientId &&
+            (!input.month || !t.month || t.month === input.month)
+              ? { ...t, isActive: false }
+              : t,
+          ),
+        ],
+      }));
+      pushToast(
+        'success',
+        `Saved ${client.clientName} template v${nextVersion}`,
+        `${trimmedName}${input.month ? ` · ${formatMonthLabel(input.month)}` : ''}`,
+      );
+      return { success: true, template: newTemplate };
+    },
+    [state.clients, state.clientTemplates, pushToast],
+  );
+
+  const setActiveClientTemplate = useCallback(
+    (templateId: string) => {
+      const target = state.clientTemplates.find((t) => t.id === templateId);
+      if (!target) return;
+      const nowIso = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        clientTemplates: prev.clientTemplates.map((t) =>
+          t.clientId === target.clientId
+            ? { ...t, isActive: t.id === templateId, updatedAt: t.id === templateId ? nowIso : t.updatedAt }
+            : t,
+        ),
+      }));
+      pushToast(
+        'success',
+        `Active template updated for ${target.clientName}`,
+        `${target.templateName} (v${target.version})`,
+      );
+    },
+    [state.clientTemplates, pushToast],
+  );
+
+  const updateClientTemplateColumns = useCallback(
+    (templateId: string, sheetIndex: number, columns: ClientTemplateColumnConfig[]) => {
+      const nowIso = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        clientTemplates: prev.clientTemplates.map((t) =>
+          t.id === templateId
+            ? {
+                ...t,
+                updatedAt: nowIso,
+                sheets: t.sheets.map((s, idx) =>
+                  idx === sheetIndex
+                    ? { ...s, columns, headers: columns.map((c) => c.header) }
+                    : s,
+                ),
+              }
+            : t,
+        ),
+      }));
+      pushToast('success', 'Template field configuration saved');
+    },
+    [pushToast],
+  );
+
+  const generateClientTimesheetDrafts = useCallback(
+    (
+      clientId: string,
+      month: string,
+      employeeRecordId?: string,
+    ): { createdCount: number; skippedCount: number } => {
+      const client = state.clients.find((c) => c.clientId === clientId || c.id === clientId);
+      if (!client) {
+        pushToast('error', 'Client not found');
+        return { createdCount: 0, skippedCount: 0 };
+      }
+
+      const activeTemplate =
+        state.clientTemplates.find(
+          (t) => t.clientId === client.clientId && t.month === month && t.isActive,
+        ) ??
+        state.clientTemplates.find((t) => t.clientId === client.clientId && t.month === month) ??
+        state.clientTemplates.find((t) => t.clientId === client.clientId && t.isActive) ??
+        state.clientTemplates.find((t) => t.clientId === client.clientId);
+
+      if (!activeTemplate || activeTemplate.sheets.length === 0) {
+        pushToast(
+          'error',
+          `No Excel template assigned for ${client.clientName}`,
+          'Upload or activate a template for this client first.',
+        );
+        return { createdCount: 0, skippedCount: 0 };
+      }
+
+      // Identify employees allocated to this client from existing Purchase Orders
+      const allocatedEmpIds = new Set<string>();
+      for (const po of state.purchaseOrders) {
+        if (po.clientId === client.clientId) {
+          for (const alloc of po.allocations) {
+            if (alloc.employeeRecordId) allocatedEmpIds.add(alloc.employeeRecordId);
+          }
+        }
+      }
+
+      const targetEmployees = state.masterEmployees.filter((emp) => {
+        if (!allocatedEmpIds.has(emp.id)) return false;
+        if (employeeRecordId && employeeRecordId !== 'ALL') {
+          return emp.id === employeeRecordId;
+        }
+        return emp.employmentStatus === 'Active';
+      });
+
+      if (targetEmployees.length === 0) {
+        pushToast(
+          'info',
+          `No allocated employees found for ${client.clientName}`,
+          'Allocate employees to this client via PO Management first.',
+        );
+        return { createdCount: 0, skippedCount: 0 };
+      }
+
+      const existingKeys = new Set(
+        state.clientTimesheetSubmissions
+          .filter((s) => s.clientId === client.clientId && s.month === month)
+          .map((s) => s.employeeRecordId),
+      );
+
+      const primarySheet = activeTemplate.sheets[0];
+      const allDates = getMonthWorkingDates(month);
+      const nowIso = new Date().toISOString();
+
+      const buildInitialRows = (empName: string, empId: string): Record<string, string | number>[] => {
+        return allDates.map((dateKey) => {
+          const [y, m, d] = dateKey.split('-').map(Number);
+          const dt = new Date(y, m - 1, d);
+          const dayName = dt.toLocaleDateString('en-IN', { weekday: 'long' });
+          const row: Record<string, string | number> = {};
+          for (const col of primarySheet.columns) {
+            const lower = col.header.toLowerCase();
+            if (lower === 'date') row[col.header] = formatDate(dateKey);
+            else if (lower === 'day') row[col.header] = dayName;
+            else if (lower.includes('employee id') || lower.includes('emp id')) row[col.header] = empId;
+            else if (lower.includes('employee name')) row[col.header] = empName;
+            else if (lower === 'client') row[col.header] = client.clientName;
+            else if (col.mode === 'calculated') row[col.header] = 0;
+            else row[col.header] = '';
+          }
+          return row;
+        });
+      };
+
+      const toCreate: ClientTimesheetSubmission[] = [];
+      for (const emp of targetEmployees) {
+        if (existingKeys.has(emp.id)) continue;
+        const fullName = getFullName(emp);
+        toCreate.push({
+          id: `cts-${Date.now()}-${emp.id}-${Math.random().toString(36).slice(2, 6)}`,
+          month,
+          clientId: client.clientId,
+          clientName: client.clientName,
+          templateId: activeTemplate.id,
+          templateName: activeTemplate.templateName,
+          templateVersion: activeTemplate.version,
+          employeeRecordId: emp.id,
+          employeeId: emp.employeeId,
+          employeeName: fullName,
+          reportingManager: emp.reportingManager,
+          status: 'Draft',
+          rows: buildInitialRows(fullName, emp.employeeId),
+          submittedByEmployeeId: emp.employeeId,
+          submittedByEmployeeName: fullName,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+      }
+
+      const skippedCount = targetEmployees.length - toCreate.length;
+      if (toCreate.length > 0) {
+        setState((prev) => ({
+          ...prev,
+          clientTimesheetSubmissions: [...toCreate, ...prev.clientTimesheetSubmissions],
+        }));
+        pushToast(
+          'success',
+          `Released ${client.clientName} timesheet to ${toCreate.length} employee${toCreate.length === 1 ? '' : 's'}`,
+          skippedCount > 0
+            ? `${skippedCount} employee(s) already received ${formatMonthLabel(month)} timesheets.`
+            : `${activeTemplate.templateName} (v${activeTemplate.version})`,
+        );
+      } else {
+        pushToast(
+          'info',
+          `Timesheet already released for ${client.clientName}`,
+          `${skippedCount} allocated employee(s) already have ${formatMonthLabel(month)} drafts.`,
+        );
+      }
+
+      return { createdCount: toCreate.length, skippedCount };
+    },
+    [
+      state.clients,
+      state.clientTemplates,
+      state.purchaseOrders,
+      state.masterEmployees,
+      state.clientTimesheetSubmissions,
+      pushToast,
+    ],
+  );
+
+  const saveClientTimesheetDraft = useCallback(
+    (submissionId: string, rows: Record<string, string | number>[]) => {
+      const nowIso = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        clientTimesheetSubmissions: prev.clientTimesheetSubmissions.map((s) =>
+          s.id === submissionId ? { ...s, rows, updatedAt: nowIso } : s,
+        ),
+      }));
+      pushToast('success', 'Client timesheet draft saved');
+    },
+    [pushToast],
+  );
+
+  const submitClientTimesheet = useCallback(
+    (
+      submissionId: string,
+      rows: Record<string, string | number>[],
+    ): { success: boolean; error?: string } => {
+      const target = state.clientTimesheetSubmissions.find((s) => s.id === submissionId);
+      if (!target) return { success: false, error: 'Submission not found.' };
+      const nowIso = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        clientTimesheetSubmissions: prev.clientTimesheetSubmissions.map((s) =>
+          s.id === submissionId
+            ? {
+                ...s,
+                rows,
+                status: 'Employee Submitted',
+                submittedByEmployeeId: s.employeeId,
+                submittedByEmployeeName: s.employeeName,
+                submittedAt: nowIso,
+                updatedAt: nowIso,
+              }
+            : s,
+        ),
+      }));
+      pushToast(
+        'success',
+        'Client timesheet submitted to Finance Validation',
+        `${target.employeeName} · ${target.clientName}`,
+      );
+      return { success: true };
+    },
+    [state.clientTimesheetSubmissions, pushToast],
+  );
+
+  const reviewClientTimesheetFinance = useCallback(
+    (
+      submissionId: string,
+      decision: 'Return' | 'Verify',
+      remarks: string,
+    ): { success: boolean; error?: string } => {
+      const trimmed = remarks.trim();
+      if (decision === 'Return' && !trimmed) {
+        pushToast('error', 'Remarks are required when returning to employee');
+        return { success: false, error: 'Remarks required.' };
+      }
+      const nowIso = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        clientTimesheetSubmissions: prev.clientTimesheetSubmissions.map((s) =>
+          s.id === submissionId
+            ? {
+                ...s,
+                status: decision === 'Return' ? 'Returned to Employee' : 'Manager Approval',
+                financeRemarks: trimmed || s.financeRemarks,
+                financeReviewedBy: 'Finance Team',
+                financeVerifiedAt: decision === 'Verify' ? nowIso : s.financeVerifiedAt,
+                updatedAt: nowIso,
+              }
+            : s,
+        ),
+      }));
+      pushToast(
+        decision === 'Verify' ? 'success' : 'info',
+        decision === 'Verify'
+          ? 'Verified & forwarded to Manager Approval'
+          : 'Returned to employee',
+      );
+      return { success: true };
+    },
+    [pushToast],
+  );
+
+  const reviewClientTimesheetManager = useCallback(
+    (
+      submissionId: string,
+      decision: 'Approved' | 'Rejected',
+      remarks: string,
+    ): { success: boolean; error?: string } => {
+      const trimmed = remarks.trim();
+      if (decision === 'Rejected' && !trimmed) {
+        pushToast('error', 'Remarks are required when rejecting');
+        return { success: false, error: 'Remarks required.' };
+      }
+      const nowIso = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        clientTimesheetSubmissions: prev.clientTimesheetSubmissions.map((s) =>
+          s.id === submissionId
+            ? {
+                ...s,
+                status: decision,
+                managerRemarks: trimmed || undefined,
+                managerReviewedBy: s.reportingManager,
+                managerReviewedAt: nowIso,
+                updatedAt: nowIso,
+              }
+            : s,
+        ),
+      }));
+      pushToast(
+        decision === 'Approved' ? 'success' : 'info',
+        `Manager ${decision.toLowerCase()} client timesheet`,
+      );
+      return { success: true };
+    },
+    [pushToast],
+  );
+
   return (
     <HRMSContext.Provider
       value={{
@@ -2231,6 +3163,22 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         markPORenewalInProgress,
         recordPOReminderTriggered,
         dismissPOReminder,
+        generateDraftTimesheetsForMonth,
+        saveTimesheetDraft,
+        submitTimesheet,
+        correctTimesheetEntry,
+        returnTimesheetToEmployee,
+        verifyAndForwardTimesheet,
+        reviewTimesheetByManager,
+        reviewTimesheetByClient,
+        saveClientTemplate,
+        setActiveClientTemplate,
+        updateClientTemplateColumns,
+        generateClientTimesheetDrafts,
+        saveClientTimesheetDraft,
+        submitClientTimesheet,
+        reviewClientTimesheetFinance,
+        reviewClientTimesheetManager,
       }}
     >
       {children}
