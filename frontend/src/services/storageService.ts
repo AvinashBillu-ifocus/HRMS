@@ -87,6 +87,13 @@ export function loadHRMSState(): HRMSState {
       clients: resolvedClients,
       purchaseOrders: resolvedPurchaseOrders,
       poReminderHistory: Array.isArray(parsed.poReminderHistory) ? parsed.poReminderHistory : [],
+      timesheets: Array.isArray(parsed.timesheets) ? parsed.timesheets : seedState.timesheets,
+      clientTemplates: Array.isArray(parsed.clientTemplates)
+        ? parsed.clientTemplates
+        : seedState.clientTemplates,
+      clientTimesheetSubmissions: Array.isArray(parsed.clientTimesheetSubmissions)
+        ? parsed.clientTimesheetSubmissions
+        : seedState.clientTimesheetSubmissions,
       changeRequests: Array.isArray(parsed.changeRequests) ? parsed.changeRequests : [],
       emailLogs: Array.isArray(parsed.emailLogs) ? parsed.emailLogs : [],
       counters: {
