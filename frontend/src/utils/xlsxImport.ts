@@ -1,15 +1,36 @@
 import type {
+  ClientTemplateCellStyle,
   ClientTemplateColumnConfig,
   ClientTemplateMergeRange,
   ClientTemplateSheet,
 } from '../types/hrms';
+
+export async function fileToBase64(file: File): Promise<string> {
+  const buffer = await file.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+export function base64ToBlob(base64: string, mimeType: string): Blob {
+  const binary = atob(base64);
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mimeType });
+}
 
 async function inflateRawBytes(compressed: Uint8Array): Promise<Uint8Array> {
   const ds = new DecompressionStream('deflate-raw');
   const writer = ds.writable.getWriter();
   const reader = ds.readable.getReader();
 
-  // Read concurrently with writing so >64KB entries never deadlock
   const readPromise = (async () => {
     const chunks: Uint8Array[] = [];
     let total = 0;
@@ -46,7 +67,6 @@ async function unzipXlsx(buffer: ArrayBuffer): Promise<Map<string, string>> {
   const view = new DataView(buffer);
   const decoder = new TextDecoder('utf-8');
 
-  // Locate End of Central Directory (0x06054b50)
   let eocdOffset = -1;
   for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) {
     if (view.getUint32(i, true) === 0x06054b50) {
@@ -118,6 +138,17 @@ function rowRefToIndex(ref: string): number {
   return Number.isFinite(n) && n > 0 ? n - 1 : 0;
 }
 
+function toExcelColLetter(idx: number): string {
+  let n = idx + 1;
+  let s = '';
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    s = String.fromCharCode(65 + rem) + s;
+    n = Math.floor((n - 1) / 26);
+  }
+  return s;
+}
+
 function parseSharedStrings(xml: string | undefined): string[] {
   if (!xml) return [];
   const doc = new DOMParser().parseFromString(xml, 'application/xml');
@@ -128,25 +159,226 @@ function parseSharedStrings(xml: string | undefined): string[] {
   });
 }
 
+interface ParsedXfStyle extends ClientTemplateCellStyle {
+  numFmtCode?: string;
+}
+
+const BUILTIN_NUM_FMTS: Record<number, string> = {
+  14: 'm/d/yyyy',
+  15: 'd-mmm-yy',
+  16: 'd-mmm',
+  17: 'mmm-yy',
+  22: 'm/d/yyyy h:mm',
+};
+
+function argbToHex(rgb: string | null | undefined): string | undefined {
+  if (!rgb) return undefined;
+  const clean = rgb.trim().replace(/^#/, '');
+  if (clean.length === 8) return `#${clean.slice(2)}`;
+  if (clean.length === 6) return `#${clean}`;
+  return undefined;
+}
+
+function isDarkHex(hex: string | undefined): boolean {
+  if (!hex || !hex.startsWith('#') || hex.length !== 7) return false;
+  const r = parseInt(hex.slice(1, 3), 16);
+  const g = parseInt(hex.slice(3, 5), 16);
+  const b = parseInt(hex.slice(5, 7), 16);
+  const luminance = 0.299 * r + 0.587 * g + 0.114 * b;
+  return luminance < 140;
+}
+
+function parseBorderSide(el: Element | undefined): string | undefined {
+  if (!el) return undefined;
+  const style = el.getAttribute('style');
+  if (!style || style === 'none') return undefined;
+  const colorNode = el.getElementsByTagName('color')[0];
+  const color = argbToHex(colorNode?.getAttribute('rgb')) || '#94a3b8';
+  const width = style === 'thick' || style === 'medium' ? '2px' : '1px';
+  const cssStyle = style === 'dashed' ? 'dashed' : style === 'dotted' ? 'dotted' : 'solid';
+  return `${width} ${cssStyle} ${color}`;
+}
+
+function parseStyles(xml: string | undefined): ParsedXfStyle[] {
+  if (!xml) return [];
+  const doc = new DOMParser().parseFromString(xml, 'application/xml');
+
+  const numFmtMap = new Map<number, string>(
+    Object.entries(BUILTIN_NUM_FMTS).map(([k, v]) => [Number(k), v]),
+  );
+  for (const nf of Array.from(doc.getElementsByTagName('numFmt'))) {
+    const id = Number(nf.getAttribute('numFmtId'));
+    const code = nf.getAttribute('formatCode');
+    if (!Number.isNaN(id) && code) numFmtMap.set(id, code);
+  }
+
+  const fonts: { bold?: boolean; italic?: boolean; fontSize?: number; color?: string }[] = [];
+  const fontsNode = doc.getElementsByTagName('fonts')[0];
+  if (fontsNode) {
+    for (const f of Array.from(fontsNode.getElementsByTagName('font'))) {
+      const bold = f.getElementsByTagName('b').length > 0;
+      const italic = f.getElementsByTagName('i').length > 0;
+      const szNode = f.getElementsByTagName('sz')[0];
+      const szVal = szNode ? Number(szNode.getAttribute('val')) : NaN;
+      const fontSize = !Number.isNaN(szVal) && szVal > 0 ? Math.round(szVal * 1.15) : undefined;
+      const colorNode = f.getElementsByTagName('color')[0];
+      const color = argbToHex(colorNode?.getAttribute('rgb'));
+      fonts.push({ bold, italic, fontSize, color });
+    }
+  }
+
+  const fills: (string | undefined)[] = [];
+  const fillsNode = doc.getElementsByTagName('fills')[0];
+  if (fillsNode) {
+    for (const fill of Array.from(fillsNode.getElementsByTagName('fill'))) {
+      const pat = fill.getElementsByTagName('patternFill')[0];
+      const patType = pat?.getAttribute('patternType') || '';
+      if (!pat || patType === 'none' || patType === 'gray125') {
+        fills.push(undefined);
+        continue;
+      }
+      const fg = pat.getElementsByTagName('fgColor')[0];
+      fills.push(argbToHex(fg?.getAttribute('rgb')));
+    }
+  }
+
+  const bordersList: (ClientTemplateCellStyle['borders'] | undefined)[] = [];
+  const bordersNode = doc.getElementsByTagName('borders')[0];
+  if (bordersNode) {
+    for (const b of Array.from(bordersNode.getElementsByTagName('border'))) {
+      const top = parseBorderSide(b.getElementsByTagName('top')[0]);
+      const right = parseBorderSide(b.getElementsByTagName('right')[0]);
+      const bottom = parseBorderSide(b.getElementsByTagName('bottom')[0]);
+      const left = parseBorderSide(b.getElementsByTagName('left')[0]);
+      if (top || right || bottom || left) {
+        bordersList.push({ top, right, bottom, left });
+      } else {
+        bordersList.push(undefined);
+      }
+    }
+  }
+
+  const xfs: ParsedXfStyle[] = [];
+  const cellXfsNode = doc.getElementsByTagName('cellXfs')[0];
+  if (cellXfsNode) {
+    for (const xf of Array.from(cellXfsNode.getElementsByTagName('xf'))) {
+      const numFmtId = Number(xf.getAttribute('numFmtId'));
+      const fontId = Number(xf.getAttribute('fontId'));
+      const fillId = Number(xf.getAttribute('fillId'));
+      const borderId = Number(xf.getAttribute('borderId'));
+      const alignNode = xf.getElementsByTagName('alignment')[0];
+      const align = alignNode?.getAttribute('horizontal') || undefined;
+      const vAlign = alignNode?.getAttribute('vertical') || undefined;
+      const wrapText = alignNode?.getAttribute('wrapText') === '1';
+      const font = !Number.isNaN(fontId) ? fonts[fontId] : undefined;
+      const bg = !Number.isNaN(fillId) ? fills[fillId] : undefined;
+      const borders = !Number.isNaN(borderId) ? bordersList[borderId] : undefined;
+      const resolvedColor =
+        font?.color && (!isDarkHex(bg) || font.color.toUpperCase() !== '#000000')
+          ? font.color
+          : isDarkHex(bg)
+            ? '#FFFFFF'
+            : undefined;
+      xfs.push({
+        numFmtCode: !Number.isNaN(numFmtId) ? numFmtMap.get(numFmtId) : undefined,
+        bg,
+        color: resolvedColor,
+        bold: font?.bold,
+        italic: font?.italic,
+        fontSize: font?.fontSize,
+        align,
+        vAlign,
+        wrapText,
+        borders,
+      });
+    }
+  }
+  return xfs;
+}
+
+function isDateFormatCode(code: string | undefined): boolean {
+  if (!code) return false;
+  const cleaned = code.replace(/"[^"]*"/g, '').replace(/\[[^\]]*\]/g, '').toLowerCase();
+  return /[dmy]/.test(cleaned) && !/#|0\.0/.test(cleaned);
+}
+
+const MONTHS_SHORT = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+];
+const MONTHS_LONG = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+];
+const DAYS_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+function formatExcelSerialDate(serial: number, formatCode: string): string {
+  const utcMs = Date.UTC(1899, 11, 30) + Math.round(serial) * 86400000;
+  const d = new Date(utcMs);
+  if (Number.isNaN(d.getTime())) return String(serial);
+
+  const day = d.getUTCDate();
+  const monthIdx = d.getUTCMonth();
+  const year = d.getUTCFullYear();
+  const dow = d.getUTCDay();
+
+  const cleaned = formatCode
+    .replace(/\[[^\]]*\]/g, '')
+    .replace(/;@$/g, '')
+    .trim();
+  const lower = cleaned.toLowerCase();
+
+  if (lower === 'dd') return String(day).padStart(2, '0');
+  if (lower === 'd') return String(day);
+  if (lower === 'ddd') return DAYS_SHORT[dow];
+  if (lower === 'mmmm yyyy') return `${MONTHS_LONG[monthIdx]} ${year}`;
+  if (lower === 'mmm-yy') return `${MONTHS_SHORT[monthIdx]}-${String(year).slice(-2)}`;
+  if (lower === 'd-mmm-yy') return `${day}-${MONTHS_SHORT[monthIdx]}-${String(year).slice(-2)}`;
+  if (lower === 'dd-mmm-yy') {
+    return `${String(day).padStart(2, '0')}-${MONTHS_SHORT[monthIdx]}-${String(year).slice(-2)}`;
+  }
+  if (lower === 'm/d') return `${monthIdx + 1}/${day}`;
+  if (lower === 'm/d/yyyy') return `${monthIdx + 1}/${day}/${year}`;
+
+  return `${String(day).padStart(2, '0')}-${MONTHS_SHORT[monthIdx]}-${year}`;
+}
+
 function parseWorksheetDetails(
   xml: string,
   sharedStrings: string[],
+  styles: ParsedXfStyle[],
 ): {
   nonEmptyRows: (string | number)[][];
   rawRows: (string | number)[][];
   merges: ClientTemplateMergeRange[];
   formulas: Record<string, string>;
+  cellStyles: Record<string, ClientTemplateCellStyle>;
+  colWidths: number[];
+  rowHeights: number[];
+  dataValidations: Record<string, string[]>;
 } {
   const doc = new DOMParser().parseFromString(xml, 'application/xml');
   const rowNodes = Array.from(doc.getElementsByTagName('row'));
   const nonEmptyRows: (string | number)[][] = [];
   const rawGrid: (string | number)[][] = [];
   const formulas: Record<string, string> = {};
+  const cellStyles: Record<string, ClientTemplateCellStyle> = {};
+  const rowHeights: number[] = [];
 
   for (let idx = 0; idx < rowNodes.length; idx++) {
     const rowNode = rowNodes[idx];
     const rAttr = rowNode.getAttribute('r');
     const targetRowIdx = rAttr ? Math.max(0, Number(rAttr) - 1) : idx;
+    const htAttr = rowNode.getAttribute('ht');
+    const rowHtPx =
+      htAttr && !Number.isNaN(Number(htAttr))
+        ? Math.max(24, Math.round(Number(htAttr) * 1.333))
+        : 28;
+    if (targetRowIdx < 200) {
+      while (rowHeights.length <= targetRowIdx) rowHeights.push(28);
+      rowHeights[targetRowIdx] = rowHtPx;
+    }
+
     const cells = Array.from(rowNode.getElementsByTagName('c'));
     const rowArr: (string | number)[] = [];
 
@@ -154,6 +386,26 @@ function parseWorksheetDetails(
       const ref = c.getAttribute('r') || '';
       const colIdx = ref ? colRefToIndex(ref) : rowArr.length;
       const type = c.getAttribute('t') || '';
+      const styleIdxAttr = c.getAttribute('s');
+      const xf = styleIdxAttr !== null ? styles[Number(styleIdxAttr)] : undefined;
+
+      if (
+        ref &&
+        xf &&
+        (xf.bg || xf.color || xf.bold || xf.italic || xf.fontSize || xf.align || xf.borders)
+      ) {
+        cellStyles[ref] = {
+          ...(xf.bg ? { bg: xf.bg } : {}),
+          ...(xf.color ? { color: xf.color } : {}),
+          ...(xf.bold ? { bold: xf.bold } : {}),
+          ...(xf.italic ? { italic: xf.italic } : {}),
+          ...(xf.fontSize ? { fontSize: xf.fontSize } : {}),
+          ...(xf.align ? { align: xf.align } : {}),
+          ...(xf.vAlign ? { vAlign: xf.vAlign } : {}),
+          ...(xf.wrapText ? { wrapText: xf.wrapText } : {}),
+          ...(xf.borders ? { borders: xf.borders } : {}),
+        };
+      }
 
       const fNode = c.getElementsByTagName('f')[0];
       if (fNode?.textContent && ref) {
@@ -173,7 +425,12 @@ function parseWorksheetDetails(
         } else if (type === 'str' || type === 'e' || type === 'b') {
           val = rawText;
         } else if (rawText !== '' && !Number.isNaN(Number(rawText))) {
-          val = Number(rawText);
+          const num = Number(rawText);
+          if (xf?.numFmtCode && isDateFormatCode(xf.numFmtCode) && num >= 1) {
+            val = formatExcelSerialDate(num, xf.numFmtCode);
+          } else {
+            val = num;
+          }
         } else {
           val = rawText;
         }
@@ -193,6 +450,21 @@ function parseWorksheetDetails(
     }
   }
 
+  // Parse original Excel column widths (<cols><col min="..." max="..." width="..."/></cols>)
+  const colWidths: number[] = [];
+  for (const colNode of Array.from(doc.getElementsByTagName('col'))) {
+    const min = Math.max(1, Number(colNode.getAttribute('min') || 1));
+    const max = Math.min(200, Math.max(min, Number(colNode.getAttribute('max') || min)));
+    const w = Number(colNode.getAttribute('width'));
+    if (!Number.isNaN(w) && w > 0) {
+      const px = Math.max(48, Math.round(w * 7.5 + 10));
+      for (let c = min - 1; c < max; c++) {
+        while (colWidths.length <= c) colWidths.push(84);
+        colWidths[c] = px;
+      }
+    }
+  }
+
   const merges: ClientTemplateMergeRange[] = [];
   for (const mNode of Array.from(doc.getElementsByTagName('mergeCell'))) {
     const ref = mNode.getAttribute('ref');
@@ -204,7 +476,47 @@ function parseWorksheetDetails(
     });
   }
 
-  return { nonEmptyRows, rawRows: rawGrid, merges, formulas };
+  // Parse inline list data validations (dropdowns)
+  const dataValidations: Record<string, string[]> = {};
+  for (const dvNode of Array.from(doc.getElementsByTagName('dataValidation'))) {
+    if (dvNode.getAttribute('type') !== 'list') continue;
+    const sqref = dvNode.getAttribute('sqref') || '';
+    const f1 = dvNode.getElementsByTagName('formula1')[0]?.textContent?.trim() || '';
+    if (!f1.startsWith('"') || !f1.endsWith('"')) continue;
+    const options = f1
+      .slice(1, -1)
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (options.length === 0) continue;
+    for (const part of sqref.split(/\s+/)) {
+      if (part.includes(':')) {
+        const [a, b] = part.split(':');
+        const sr = rowRefToIndex(a);
+        const sc = colRefToIndex(a);
+        const er = rowRefToIndex(b);
+        const ec = colRefToIndex(b);
+        for (let r = sr; r <= er && r < 200; r++) {
+          for (let c = sc; c <= ec && c < 100; c++) {
+            dataValidations[`${toExcelColLetter(c)}${r + 1}`] = options;
+          }
+        }
+      } else if (part) {
+        dataValidations[part.toUpperCase()] = options;
+      }
+    }
+  }
+
+  return {
+    nonEmptyRows,
+    rawRows: rawGrid,
+    merges,
+    formulas,
+    cellStyles,
+    colWidths,
+    rowHeights,
+    dataValidations,
+  };
 }
 
 function inferColumnConfig(header: string, index: number): ClientTemplateColumnConfig {
@@ -259,6 +571,7 @@ export async function parseXlsxTemplateFile(file: File): Promise<ClientTemplateS
   }
 
   const sharedStrings = parseSharedStrings(files.get('xl/sharedStrings.xml'));
+  const styles = parseStyles(files.get('xl/styles.xml'));
   const relsXml = files.get('xl/_rels/workbook.xml.rels');
   const relTargets = new Map<string, string>();
   if (relsXml) {
@@ -293,10 +606,17 @@ export async function parseXlsxTemplateFile(file: File): Promise<ClientTemplateS
     const sheetXml = files.get(targetPath);
     if (!sheetXml) continue;
 
-    const { nonEmptyRows, rawRows, merges, formulas } = parseWorksheetDetails(
-      sheetXml,
-      sharedStrings,
-    );
+    const {
+      nonEmptyRows,
+      rawRows,
+      merges,
+      formulas,
+      cellStyles,
+      colWidths,
+      rowHeights,
+      dataValidations,
+    } = parseWorksheetDetails(sheetXml, sharedStrings, styles);
+
     const rawHeaders = nonEmptyRows[0] ?? [];
     const maxCols = Math.max(
       rawHeaders.length,
@@ -325,6 +645,10 @@ export async function parseXlsxTemplateFile(file: File): Promise<ClientTemplateS
       rawRows,
       merges,
       formulas,
+      cellStyles,
+      colWidths,
+      rowHeights,
+      dataValidations,
     });
   }
 

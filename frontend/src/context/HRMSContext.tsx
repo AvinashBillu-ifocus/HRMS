@@ -172,6 +172,7 @@ interface HRMSContextValue {
     endDate?: string;
     templateName: string;
     fileName: string;
+    originalFileBase64?: string;
     sheets: ClientTemplateSheet[];
     setActive?: boolean;
     isReplace?: boolean;
@@ -182,6 +183,11 @@ interface HRMSContextValue {
     templateId: string,
     sheetIndex: number,
     columns: ClientTemplateColumnConfig[],
+  ) => void;
+  updateClientTemplateGrid: (
+    templateId: string,
+    sheetIndex: number,
+    rawRows: (string | number)[][],
   ) => void;
   generateClientTimesheetDrafts: (
     clientId: string,
@@ -2973,6 +2979,7 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       endDate?: string;
       templateName: string;
       fileName: string;
+      originalFileBase64?: string;
       sheets: ClientTemplateSheet[];
       setActive?: boolean;
       isReplace?: boolean;
@@ -3036,6 +3043,7 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         version: nextVersion,
         isActive: shouldActivate,
         fileName: input.fileName,
+        originalFileBase64: input.originalFileBase64,
         sheets: input.sheets,
         createdBy: 'Priya Nair (HR)',
         createdAt: nowIso,
@@ -3149,6 +3157,28 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ),
       }));
       pushToast('success', 'Template field configuration saved');
+    },
+    [pushToast],
+  );
+
+  const updateClientTemplateGrid = useCallback(
+    (templateId: string, sheetIndex: number, rawRows: (string | number)[][]) => {
+      const nowIso = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        clientTemplates: prev.clientTemplates.map((t) =>
+          t.id === templateId
+            ? {
+                ...t,
+                updatedAt: nowIso,
+                sheets: t.sheets.map((s, idx) =>
+                  idx === sheetIndex ? { ...s, rawRows } : s,
+                ),
+              }
+            : t,
+        ),
+      }));
+      pushToast('success', 'Template sheet changes saved');
     },
     [pushToast],
   );
@@ -3575,6 +3605,7 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         deleteClientTemplate,
         setActiveClientTemplate,
         updateClientTemplateColumns,
+        updateClientTemplateGrid,
         generateClientTimesheetDrafts,
         saveClientTimesheetDraft,
         submitClientTimesheet,
