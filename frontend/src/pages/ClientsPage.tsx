@@ -631,10 +631,10 @@ export const ClientsPage: React.FC = () => {
       </div>
 
       {/* Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-md border border-neutral-200 bg-white px-3 py-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-2.5 shadow-sm">
         <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[220px]">
-          <div className="relative flex-1 max-w-xs">
-            <Search className="w-3.5 h-3.5 text-neutral-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+          <div className="relative flex-1 min-w-[200px]">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={search}
@@ -647,7 +647,7 @@ export const ClientsPage: React.FC = () => {
                   ? 'Search by Employee ID, Name, or Client...'
                   : 'Search by Client ID or Client Name...'
               }
-              className="w-full rounded border border-neutral-300 bg-white pl-8 pr-2.5 py-1.5 text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-blue-600 focus:outline-none"
+              className="h-9 w-full rounded-lg border border-slate-200 bg-white pl-8 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
             />
           </div>
 
@@ -659,7 +659,7 @@ export const ClientsPage: React.FC = () => {
                 setPage(1);
               }}
               aria-label="Filter by status"
-              className="rounded border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-800 focus:border-blue-600 focus:outline-none"
+              className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:border-blue-600 focus:outline-none"
             >
               <option value="All">All Statuses</option>
               {STATUS_FILTER_OPTIONS.map((status) => (
@@ -679,10 +679,10 @@ export const ClientsPage: React.FC = () => {
                 ref={filterBtnRef}
                 type="button"
                 onClick={handleToggleFilters}
-                className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors ${
                   filterOpen || activeFilterCount > 0
                     ? 'border-blue-300 bg-blue-50 text-blue-700'
-                    : 'border-neutral-300 bg-white text-neutral-800 hover:bg-neutral-50'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                 }`}
               >
                 <Filter className="w-3.5 h-3.5" />
@@ -980,9 +980,9 @@ export const ClientsPage: React.FC = () => {
             <button
               type="button"
               onClick={handleExportCsv}
-              className="inline-flex items-center gap-1.5 rounded border border-neutral-300 bg-white px-2.5 py-1.5 text-xs font-medium text-neutral-800 hover:bg-neutral-50"
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors"
             >
-              <Download className="w-3.5 h-3.5 text-neutral-600" />
+              <Download className="w-3.5 h-3.5 text-slate-500" />
               Export CSV
             </button>
           </div>
