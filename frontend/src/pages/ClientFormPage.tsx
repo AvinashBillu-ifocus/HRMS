@@ -4,6 +4,13 @@ import { ArrowLeft } from 'lucide-react';
 import { useHRMS } from '../context/HRMSContext';
 import type { ClientFormData } from '../types/hrms';
 import { getFullName, isValidEmail, isValidGstNo } from '../utils/formatters';
+import {
+  ClientRulesSection,
+  INVOICE_PREP_OPTIONS,
+  TIMESHEET_APPROVAL_OPTIONS,
+  TIMESHEET_FILLING_OPTIONS,
+  TIMESHEET_FORMAT_OPTIONS,
+} from '../components/clients/ClientRulesSection';
 
 const KIND_OPTIONS = ['Client', 'Vendor', 'Partner', 'Internal'];
 const IFOCUS_LOCATIONS = [
@@ -42,41 +49,6 @@ const BUSINESS_UNITS = [
   'Enterprise ERP',
 ];
 const INVOICE_DELIVERY_OPTIONS = ['E-mail', 'Client Portal', 'Physical & E-mail'];
-const WORKWEEK_OPTIONS = ['Mon – Fri (5 days)', 'Mon – Sat (6 days)', 'Sun – Thu (5 days)'];
-const HOLIDAY_CALENDAR_OPTIONS = [
-  'Start a new client calendar',
-  'India Standard Holiday Calendar',
-  'Bengaluru Location Calendar',
-  'Client Custom Calendar',
-];
-const ACCESS_TEMPLATE_OPTIONS = [
-  'Standard Client Access',
-  'Restricted Finance Access',
-  'Delivery Manager Full Access',
-];
-
-const TIMESHEET_FILLING_OPTIONS = [
-  'Employees fill their timesheets individually',
-  'Timesheet received from the client',
-  'Both: employees fill, some timesheets come from the client',
-];
-const TIMESHEET_FORMAT_OPTIONS = [
-  'Normal format',
-  'Client format',
-  'Normal format and client format',
-];
-const TIMESHEET_APPROVAL_OPTIONS = [
-  'Employee takes approval from the client manager',
-  'We fill the timesheet and share it with the invoice',
-  'Approved timesheet received from the client (revalidated against leave)',
-];
-const INVOICE_PREP_OPTIONS = ['Normal invoice', 'Invoice based on SAP ID', 'Excel format'];
-const INVOICE_BULK_OPTIONS = ['Individually', 'Bulk invoice'];
-const INVOICE_APPLIES_OPTIONS = [
-  'Allowance',
-  'Client ID',
-  'Manually add one leave from iFocus',
-];
 
 export const ClientFormPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -212,14 +184,6 @@ export const ClientFormPage: React.FC = () => {
   const updateField = <K extends keyof ClientFormData>(key: K, value: ClientFormData[K]) => {
     setForm((prev) => ({ ...prev, [key]: value }));
     setDirty(true);
-  };
-
-  const toggleApplies = (label: string) => {
-    const current = form.invoicingApplies ?? [];
-    const next = current.includes(label)
-      ? current.filter((item) => item !== label)
-      : [...current, label];
-    updateField('invoicingApplies', next);
   };
 
   const handleSave = (submitForApproval: boolean) => {
@@ -663,299 +627,13 @@ export const ClientFormPage: React.FC = () => {
 
         <hr className="border-slate-200" />
 
-        {/* 4. Timesheet rules */}
-        <section className="space-y-4">
-          <h2 className="text-sm font-semibold text-slate-900">Timesheet rules</h2>
-
-          <div className="grid grid-cols-1 gap-6 md:grid-cols-3 text-xs">
-            <div className="space-y-2">
-              <div className="font-medium text-slate-700">
-                Individually / bulk / client sharing <span className="text-red-500">*</span>
-              </div>
-              {TIMESHEET_FILLING_OPTIONS.map((opt) => (
-                <label key={opt} className="flex items-start gap-2 cursor-pointer text-slate-800">
-                  <input
-                    type="radio"
-                    name="timesheetFillingMode"
-                    checked={form.timesheetFillingMode === opt}
-                    onChange={() => updateField('timesheetFillingMode', opt)}
-                    className="mt-0.5 text-blue-600 focus:ring-blue-500"
-                  />
-                  <span>{opt}</span>
-                </label>
-              ))}
-            </div>
-
-            <div className="space-y-2">
-              <div className="font-medium text-slate-700">
-                Format <span className="text-red-500">*</span>
-              </div>
-              {TIMESHEET_FORMAT_OPTIONS.map((opt) => (
-                <label key={opt} className="flex items-start gap-2 cursor-pointer text-slate-800">
-                  <input
-                    type="radio"
-                    name="timesheetFormat"
-                    checked={form.timesheetFormat === opt}
-                    onChange={() => updateField('timesheetFormat', opt)}
-                    className="mt-0.5 text-blue-600 focus:ring-blue-500"
-                  />
-                  <span>{opt}</span>
-                </label>
-              ))}
-            </div>
-
-            <div className="space-y-2">
-              <div className="font-medium text-slate-700">
-                Approval from the client <span className="text-red-500">*</span>
-              </div>
-              {TIMESHEET_APPROVAL_OPTIONS.map((opt) => (
-                <label key={opt} className="flex items-start gap-2 cursor-pointer text-slate-800">
-                  <input
-                    type="radio"
-                    name="timesheetApprovalMode"
-                    checked={form.timesheetApprovalMode === opt}
-                    onChange={() => updateField('timesheetApprovalMode', opt)}
-                    className="mt-0.5 text-blue-600 focus:ring-blue-500"
-                  />
-                  <span>{opt}</span>
-                </label>
-              ))}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Workweek</label>
-              <select
-                value={form.workweek ?? ''}
-                onChange={(e) => updateField('workweek', e.target.value)}
-                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
-              >
-                <option value="">Select workweek...</option>
-                {WORKWEEK_OPTIONS.map((w) => (
-                  <option key={w} value={w}>
-                    {w}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="md:col-span-2">
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Holiday calendar <span className="text-red-500">*</span>
-              </label>
-              <select
-                value={form.holidayCalendar ?? 'Start a new client calendar'}
-                onChange={(e) => updateField('holidayCalendar', e.target.value)}
-                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
-              >
-                {HOLIDAY_CALENDAR_OPTIONS.map((hc) => (
-                  <option key={hc} value={hc}>
-                    {hc}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <label className="inline-flex items-center gap-2 text-xs text-slate-800 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={form.followWhoFillsTimesheet ?? true}
-              onChange={(e) => updateField('followWhoFillsTimesheet', e.target.checked)}
-              className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-            />
-            <span>Follow &quot;who fills the timesheet&quot; when timesheets are generated</span>
-          </label>
-
-          <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">Remarks</label>
-            <textarea
-              rows={3}
-              value={form.timesheetRemarks ?? ''}
-              onChange={(e) => updateField('timesheetRemarks', e.target.value)}
-              className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
-            />
-          </div>
-        </section>
-
-        <hr className="border-slate-200" />
-
-        {/* 5. Invoicing rules */}
-        <section className="space-y-4">
-          <h2 className="text-sm font-semibold text-slate-900">Invoicing rules</h2>
-          <div className="grid grid-cols-1 gap-6 md:grid-cols-3 text-xs">
-            <div className="space-y-2">
-              <div className="font-medium text-slate-700">
-                Invoice preparation <span className="text-red-500">*</span>
-              </div>
-              {INVOICE_PREP_OPTIONS.map((opt) => (
-                <label key={opt} className="flex items-start gap-2 cursor-pointer text-slate-800">
-                  <input
-                    type="radio"
-                    name="invoicePreparation"
-                    checked={form.invoicePreparation === opt}
-                    onChange={() => updateField('invoicePreparation', opt)}
-                    className="mt-0.5 text-blue-600 focus:ring-blue-500"
-                  />
-                  <span>{opt}</span>
-                </label>
-              ))}
-            </div>
-
-            <div className="space-y-2">
-              <div className="font-medium text-slate-700">
-                Bulk / individually <span className="text-red-500">*</span>
-              </div>
-              {INVOICE_BULK_OPTIONS.map((opt) => (
-                <label key={opt} className="flex items-start gap-2 cursor-pointer text-slate-800">
-                  <input
-                    type="radio"
-                    name="invoiceBulkMode"
-                    checked={form.invoiceBulkMode === opt}
-                    onChange={() => updateField('invoiceBulkMode', opt)}
-                    className="mt-0.5 text-blue-600 focus:ring-blue-500"
-                  />
-                  <span>{opt}</span>
-                </label>
-              ))}
-            </div>
-
-            <div className="space-y-2">
-              <div className="font-medium text-slate-700">Tick what applies</div>
-              <div className="flex flex-wrap gap-3 rounded-lg border border-slate-200 p-3">
-                {INVOICE_APPLIES_OPTIONS.map((opt) => (
-                  <label
-                    key={opt}
-                    className="inline-flex items-center gap-2 cursor-pointer text-slate-800"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={(form.invoicingApplies ?? []).includes(opt)}
-                      onChange={() => toggleApplies(opt)}
-                      className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-                    />
-                    <span>{opt}</span>
-                  </label>
-                ))}
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <hr className="border-slate-200" />
-
-        {/* 6. Owners */}
-        <section className="space-y-4">
-          <h2 className="text-sm font-semibold text-slate-900">Owners</h2>
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                ADM (account delivery manager) <span className="text-red-500">*</span>
-              </label>
-              <select
-                value={form.adm ?? ''}
-                onChange={(e) => updateField('adm', e.target.value)}
-                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
-              >
-                <option value="">Select ADM...</option>
-                {ownerOptions.map((o) => (
-                  <option key={o} value={o}>
-                    {o}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Account manager
-              </label>
-              <select
-                value={form.accountManager ?? ''}
-                onChange={(e) => updateField('accountManager', e.target.value)}
-                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
-              >
-                <option value="">Select account manager...</option>
-                {ownerOptions.map((o) => (
-                  <option key={o} value={o}>
-                    {o}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">P&amp;L owner</label>
-              <select
-                value={form.pnlOwner ?? ''}
-                onChange={(e) => updateField('pnlOwner', e.target.value)}
-                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
-              >
-                <option value="">Select P&amp;L owner...</option>
-                {ownerOptions.map((o) => (
-                  <option key={o} value={o}>
-                    {o}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Default reporting manager
-              </label>
-              <select
-                value={form.defaultReportingManager ?? ''}
-                onChange={(e) => updateField('defaultReportingManager', e.target.value)}
-                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
-              >
-                <option value="">Select reporting manager...</option>
-                {ownerOptions.map((o) => (
-                  <option key={o} value={o}>
-                    {o}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Default timesheet manager
-              </label>
-              <select
-                value={form.defaultTimesheetManager ?? ''}
-                onChange={(e) => updateField('defaultTimesheetManager', e.target.value)}
-                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
-              >
-                <option value="">Select timesheet manager...</option>
-                {ownerOptions.map((o) => (
-                  <option key={o} value={o}>
-                    {o}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Access template
-              </label>
-              <select
-                value={form.accessTemplate ?? ''}
-                onChange={(e) => updateField('accessTemplate', e.target.value)}
-                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-blue-600 focus:outline-none"
-              >
-                <option value="">Select access template...</option>
-                {ACCESS_TEMPLATE_OPTIONS.map((a) => (
-                  <option key={a} value={a}>
-                    {a}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-        </section>
+        {/* 4. Timesheet rules, 5. Invoicing rules, 6. Owners */}
+        <ClientRulesSection
+          values={form}
+          ownerOptions={ownerOptions}
+          showExtendedOwners
+          onChange={(key, value) => updateField(key, value as ClientFormData[typeof key])}
+        />
       </div>
 
       {/* Bottom Action Bar */}

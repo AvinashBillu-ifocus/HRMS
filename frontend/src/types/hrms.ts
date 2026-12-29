@@ -519,11 +519,19 @@ export interface ClientTemplateColumnConfig {
   formula?: string;
 }
 
+export interface ClientTemplateMergeRange {
+  s: { r: number; c: number };
+  e: { r: number; c: number };
+}
+
 export interface ClientTemplateSheet {
   name: string;
   headers: string[];
   sampleRows: (string | number)[][];
   columns: ClientTemplateColumnConfig[];
+  rawRows?: (string | number)[][];
+  merges?: ClientTemplateMergeRange[];
+  formulas?: Record<string, string>;
 }
 
 export interface ClientTimesheetTemplate {
@@ -531,6 +539,8 @@ export interface ClientTimesheetTemplate {
   clientId: string;
   clientName: string;
   month?: string;
+  startDate?: string;
+  endDate?: string;
   templateName: string;
   version: number;
   isActive: boolean;
