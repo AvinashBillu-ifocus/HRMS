@@ -9,10 +9,26 @@ interface TimesheetCalendarGridProps {
   editable?: boolean;
   showDisabledDropdown?: boolean;
   highlightMissing?: boolean;
+  displayMode?: 'employee' | 'approval';
   onChangeEntry?: (dateKey: string, value: TimesheetEntryCode | '') => void;
 }
 
 const WEEKDAY_HEADERS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const APPROVAL_OPTIONS: ('P' | 'A' | 'H')[] = ['P', 'A', 'H'];
+
+function toApprovalCode(code: TimesheetEntryCode | ''): 'P' | 'A' | 'H' | '' {
+  if (code === '8hrs') return 'P';
+  if (code === 'SL' || code === 'AL') return 'A';
+  if (code === 'ONL') return 'H';
+  return '';
+}
+
+function fromApprovalCode(code: string): TimesheetEntryCode | '' {
+  if (code === 'P') return '8hrs';
+  if (code === 'A') return 'SL';
+  if (code === 'H') return 'ONL';
+  return '';
+}
 
 function getEntryBadgeStyle(code: TimesheetEntryCode | ''): string {
   switch (code) {
@@ -35,6 +51,7 @@ export const TimesheetCalendarGrid: React.FC<TimesheetCalendarGridProps> = ({
   editable = false,
   showDisabledDropdown = false,
   highlightMissing = false,
+  displayMode = 'employee',
   onChangeEntry,
 }) => {
   const cells = getCalendarGridDays(month);
@@ -107,11 +124,15 @@ export const TimesheetCalendarGrid: React.FC<TimesheetCalendarGridProps> = ({
 
                 {(editable && onChangeEntry) || showDisabledDropdown ? (
                   <select
-                    value={value}
+                    value={displayMode === 'approval' ? toApprovalCode(value) : value}
                     disabled={!editable || !onChangeEntry}
-                    onChange={(e) =>
-                      onChangeEntry?.(cell.dateKey, e.target.value as TimesheetEntryCode | '')
-                    }
+                    onChange={(e) => {
+                      const nextVal =
+                        displayMode === 'approval'
+                          ? fromApprovalCode(e.target.value)
+                          : (e.target.value as TimesheetEntryCode | '');
+                      onChangeEntry?.(cell.dateKey, nextVal);
+                    }}
                     aria-label={`Entry for ${cell.dateKey}`}
                     className={`mt-1.5 w-full rounded border px-1.5 py-1 text-[11px] font-medium focus:border-blue-600 focus:outline-none ${
                       !editable || !onChangeEntry
@@ -122,11 +143,17 @@ export const TimesheetCalendarGrid: React.FC<TimesheetCalendarGridProps> = ({
                     }`}
                   >
                     <option value="">-- Select --</option>
-                    {TIMESHEET_ENTRY_OPTIONS.map((opt) => (
-                      <option key={opt.code} value={opt.code}>
-                        {opt.code}
-                      </option>
-                    ))}
+                    {displayMode === 'approval'
+                      ? APPROVAL_OPTIONS.map((code) => (
+                          <option key={code} value={code}>
+                            {code}
+                          </option>
+                        ))
+                      : TIMESHEET_ENTRY_OPTIONS.map((opt) => (
+                          <option key={opt.code} value={opt.code}>
+                            {opt.code}
+                          </option>
+                        ))}
                   </select>
                 ) : (
                   <div className="mt-1.5">
@@ -135,7 +162,7 @@ export const TimesheetCalendarGrid: React.FC<TimesheetCalendarGridProps> = ({
                         value,
                       )}`}
                     >
-                      {value || '—'}
+                      {(displayMode === 'approval' ? toApprovalCode(value) : value) || '—'}
                     </span>
                   </div>
                 )}

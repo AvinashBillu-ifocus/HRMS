@@ -1,30 +1,43 @@
-import type { ClientTemplateColumnConfig, ClientTemplateSheet } from '../types/hrms';
+import type {
+  ClientTemplateColumnConfig,
+  ClientTemplateMergeRange,
+  ClientTemplateSheet,
+} from '../types/hrms';
 
 async function inflateRawBytes(compressed: Uint8Array): Promise<Uint8Array> {
   const ds = new DecompressionStream('deflate-raw');
   const writer = ds.writable.getWriter();
-  const copy = new Uint8Array(compressed.length);
-  copy.set(compressed);
-  await writer.write(copy);
-  await writer.close();
-
   const reader = ds.readable.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value) {
-      chunks.push(value);
-      total += value.length;
+
+  // Read concurrently with writing so >64KB entries never deadlock
+  const readPromise = (async () => {
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        chunks.push(value);
+        total += value.length;
+      }
     }
-  }
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    out.set(chunk, offset);
-    offset += chunk.length;
-  }
+    const out = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      out.set(chunk, offset);
+      offset += chunk.length;
+    }
+    return out;
+  })();
+
+  const writePromise = (async () => {
+    const copy = new Uint8Array(compressed.length);
+    copy.set(compressed);
+    await writer.write(copy);
+    await writer.close();
+  })();
+
+  const [, out] = await Promise.all([writePromise, readPromise]);
   return out;
 }
 
@@ -32,7 +45,6 @@ async function unzipXlsx(buffer: ArrayBuffer): Promise<Map<string, string>> {
   const bytes = new Uint8Array(buffer);
   const view = new DataView(buffer);
   const decoder = new TextDecoder('utf-8');
-  const files = new Map<string, string>();
 
   // Locate End of Central Directory (0x06054b50)
   let eocdOffset = -1;
@@ -49,6 +61,13 @@ async function unzipXlsx(buffer: ArrayBuffer): Promise<Map<string, string>> {
   const centralOffset = view.getUint32(eocdOffset + 16, true);
   const entryCount = view.getUint16(eocdOffset + 10, true);
 
+  interface ZipEntryTask {
+    name: string;
+    compression: number;
+    rawSlice: Uint8Array;
+  }
+  const tasks: ZipEntryTask[] = [];
+
   let ptr = centralOffset;
   for (let i = 0; i < entryCount; i++) {
     if (ptr + 46 > bytes.length || view.getUint32(ptr, true) !== 0x02014b50) break;
@@ -63,22 +82,23 @@ async function unzipXlsx(buffer: ArrayBuffer): Promise<Map<string, string>> {
     ptr += 46 + nameLen + extraLen + commentLen;
 
     if (!name.endsWith('.xml') && !name.endsWith('.rels')) continue;
+    if (compression !== 0 && compression !== 8) continue;
 
     const localNameLen = view.getUint16(localHeaderOffset + 26, true);
     const localExtraLen = view.getUint16(localHeaderOffset + 28, true);
     const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
     const rawSlice = bytes.slice(dataStart, dataStart + compressedSize);
-
-    let fileBytes: Uint8Array;
-    if (compression === 0) {
-      fileBytes = rawSlice;
-    } else if (compression === 8) {
-      fileBytes = await inflateRawBytes(rawSlice);
-    } else {
-      continue;
-    }
-    files.set(name.replace(/^\/+/, ''), decoder.decode(fileBytes));
+    tasks.push({ name: name.replace(/^\/+/, ''), compression, rawSlice });
   }
+
+  const files = new Map<string, string>();
+  await Promise.all(
+    tasks.map(async (t) => {
+      const fileBytes =
+        t.compression === 0 ? t.rawSlice : await inflateRawBytes(t.rawSlice);
+      files.set(t.name, decoder.decode(fileBytes));
+    }),
+  );
 
   return files;
 }
@@ -92,6 +112,12 @@ function colRefToIndex(ref: string): number {
   return Math.max(0, idx - 1);
 }
 
+function rowRefToIndex(ref: string): number {
+  const digits = ref.replace(/[^0-9]/g, '');
+  const n = Number(digits);
+  return Number.isFinite(n) && n > 0 ? n - 1 : 0;
+}
+
 function parseSharedStrings(xml: string | undefined): string[] {
   if (!xml) return [];
   const doc = new DOMParser().parseFromString(xml, 'application/xml');
@@ -102,21 +128,37 @@ function parseSharedStrings(xml: string | undefined): string[] {
   });
 }
 
-function parseWorksheetRows(
+function parseWorksheetDetails(
   xml: string,
   sharedStrings: string[],
-): (string | number)[][] {
+): {
+  nonEmptyRows: (string | number)[][];
+  rawRows: (string | number)[][];
+  merges: ClientTemplateMergeRange[];
+  formulas: Record<string, string>;
+} {
   const doc = new DOMParser().parseFromString(xml, 'application/xml');
   const rowNodes = Array.from(doc.getElementsByTagName('row'));
-  const parsedRows: (string | number)[][] = [];
+  const nonEmptyRows: (string | number)[][] = [];
+  const rawGrid: (string | number)[][] = [];
+  const formulas: Record<string, string> = {};
 
-  for (const rowNode of rowNodes) {
+  for (let idx = 0; idx < rowNodes.length; idx++) {
+    const rowNode = rowNodes[idx];
+    const rAttr = rowNode.getAttribute('r');
+    const targetRowIdx = rAttr ? Math.max(0, Number(rAttr) - 1) : idx;
     const cells = Array.from(rowNode.getElementsByTagName('c'));
     const rowArr: (string | number)[] = [];
+
     for (const c of cells) {
       const ref = c.getAttribute('r') || '';
       const colIdx = ref ? colRefToIndex(ref) : rowArr.length;
       const type = c.getAttribute('t') || '';
+
+      const fNode = c.getElementsByTagName('f')[0];
+      if (fNode?.textContent && ref) {
+        formulas[ref] = fNode.textContent;
+      }
 
       let val: string | number = '';
       if (type === 'inlineStr') {
@@ -140,12 +182,29 @@ function parseWorksheetRows(
       while (rowArr.length <= colIdx) rowArr.push('');
       rowArr[colIdx] = val;
     }
+
+    if (targetRowIdx < 200) {
+      while (rawGrid.length <= targetRowIdx) rawGrid.push([]);
+      rawGrid[targetRowIdx] = rowArr;
+    }
+
     if (rowArr.some((cell) => String(cell).trim() !== '')) {
-      parsedRows.push(rowArr);
+      nonEmptyRows.push(rowArr);
     }
   }
 
-  return parsedRows;
+  const merges: ClientTemplateMergeRange[] = [];
+  for (const mNode of Array.from(doc.getElementsByTagName('mergeCell'))) {
+    const ref = mNode.getAttribute('ref');
+    if (!ref || !ref.includes(':')) continue;
+    const [startRef, endRef] = ref.split(':');
+    merges.push({
+      s: { r: rowRefToIndex(startRef), c: colRefToIndex(startRef) },
+      e: { r: rowRefToIndex(endRef), c: colRefToIndex(endRef) },
+    });
+  }
+
+  return { nonEmptyRows, rawRows: rawGrid, merges, formulas };
 }
 
 function inferColumnConfig(header: string, index: number): ClientTemplateColumnConfig {
@@ -208,7 +267,10 @@ export async function parseXlsxTemplateFile(file: File): Promise<ClientTemplateS
       const id = rel.getAttribute('Id');
       const target = rel.getAttribute('Target');
       if (id && target) {
-        relTargets.set(id, target.startsWith('xl/') ? target : `xl/${target.replace(/^\/+/, '')}`);
+        relTargets.set(
+          id,
+          target.startsWith('xl/') ? target : `xl/${target.replace(/^\/+/, '')}`,
+        );
       }
     }
   }
@@ -231,11 +293,14 @@ export async function parseXlsxTemplateFile(file: File): Promise<ClientTemplateS
     const sheetXml = files.get(targetPath);
     if (!sheetXml) continue;
 
-    const rows = parseWorksheetRows(sheetXml, sharedStrings);
-    const rawHeaders = rows[0] ?? [];
+    const { nonEmptyRows, rawRows, merges, formulas } = parseWorksheetDetails(
+      sheetXml,
+      sharedStrings,
+    );
+    const rawHeaders = nonEmptyRows[0] ?? [];
     const maxCols = Math.max(
       rawHeaders.length,
-      ...rows.slice(1, 15).map((r) => r.length),
+      ...nonEmptyRows.slice(1, 20).map((r) => r.length),
       1,
     );
     const headers: string[] = [];
@@ -244,7 +309,7 @@ export async function parseXlsxTemplateFile(file: File): Promise<ClientTemplateS
       headers.push(h || `Column ${c + 1}`);
     }
 
-    const sampleRows = rows.slice(1, 16).map((r) => {
+    const sampleRows = nonEmptyRows.slice(1, 30).map((r) => {
       const normalized: (string | number)[] = [];
       for (let c = 0; c < maxCols; c++) {
         normalized.push(r[c] ?? '');
@@ -257,6 +322,9 @@ export async function parseXlsxTemplateFile(file: File): Promise<ClientTemplateS
       headers,
       sampleRows,
       columns: headers.map((h, idx) => inferColumnConfig(h, idx)),
+      rawRows,
+      merges,
+      formulas,
     });
   }
 

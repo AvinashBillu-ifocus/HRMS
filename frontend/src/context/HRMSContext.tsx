@@ -173,11 +173,15 @@ interface HRMSContextValue {
   saveClientTemplate: (input: {
     clientId: string;
     month?: string;
+    startDate?: string;
+    endDate?: string;
     templateName: string;
     fileName: string;
     sheets: ClientTemplateSheet[];
     setActive?: boolean;
+    isReplace?: boolean;
   }) => { success: boolean; template?: ClientTimesheetTemplate; error?: string };
+  deleteClientTemplate: (templateId: string) => { success: boolean; error?: string };
   setActiveClientTemplate: (templateId: string) => void;
   updateClientTemplateColumns: (
     templateId: string,
@@ -3027,10 +3031,13 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
     (input: {
       clientId: string;
       month?: string;
+      startDate?: string;
+      endDate?: string;
       templateName: string;
       fileName: string;
       sheets: ClientTemplateSheet[];
       setActive?: boolean;
+      isReplace?: boolean;
     }): { success: boolean; template?: ClientTimesheetTemplate; error?: string } => {
       const client = state.clients.find((c) => c.clientId === input.clientId || c.id === input.clientId);
       if (!client) {
@@ -3042,22 +3049,51 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         pushToast('error', 'Template name is required');
         return { success: false, error: 'Template name is required.' };
       }
+      if (input.startDate && input.endDate && input.endDate < input.startDate) {
+        pushToast('error', 'Timesheet End Date must be on or after Start Date');
+        return { success: false, error: 'Invalid date range.' };
+      }
       const existingForClient = state.clientTemplates.filter(
         (t) => t.clientId === client.clientId,
       );
+      if (!input.isReplace && input.startDate && input.endDate) {
+        const duplicateActive = existingForClient.find(
+          (t) =>
+            t.isActive &&
+            t.startDate === input.startDate &&
+            t.endDate === input.endDate,
+        );
+        if (duplicateActive) {
+          pushToast(
+            'error',
+            `Active template already exists for ${client.clientName}`,
+            `An active template (${duplicateActive.templateName} v${duplicateActive.version}) already covers ${input.startDate} to ${input.endDate}. Use Replace to upload a new version.`,
+          );
+          return {
+            success: false,
+            error: 'Duplicate active template for the same client and period.',
+          };
+        }
+      }
       const maxVersion = existingForClient.reduce(
-        (m, t) => (t.templateName.toLowerCase() === trimmedName.toLowerCase() ? Math.max(m, t.version) : m),
+        (m, t) =>
+          input.isReplace || t.templateName.toLowerCase() === trimmedName.toLowerCase()
+            ? Math.max(m, t.version)
+            : m,
         0,
       );
       const nextVersion = maxVersion + 1;
       const shouldActivate = input.setActive ?? true;
       const nowIso = new Date().toISOString();
+      const derivedMonth = input.month || (input.startDate ? input.startDate.slice(0, 7) : undefined);
 
       const newTemplate: ClientTimesheetTemplate = {
         id: `ctpl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         clientId: client.clientId,
         clientName: client.clientName,
-        month: input.month,
+        month: derivedMonth,
+        startDate: input.startDate,
+        endDate: input.endDate,
         templateName: trimmedName,
         version: nextVersion,
         isActive: shouldActivate,
@@ -3075,7 +3111,7 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
           ...prev.clientTemplates.map((t) =>
             shouldActivate &&
             t.clientId === client.clientId &&
-            (!input.month || !t.month || t.month === input.month)
+            (!derivedMonth || !t.month || t.month === derivedMonth)
               ? { ...t, isActive: false }
               : t,
           ),
@@ -3084,11 +3120,45 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       pushToast(
         'success',
         `Saved ${client.clientName} template v${nextVersion}`,
-        `${trimmedName}${input.month ? ` · ${formatMonthLabel(input.month)}` : ''}`,
+        `${trimmedName}${derivedMonth ? ` · ${formatMonthLabel(derivedMonth)}` : ''}`,
       );
       return { success: true, template: newTemplate };
     },
     [state.clients, state.clientTemplates, pushToast],
+  );
+
+  const deleteClientTemplate = useCallback(
+    (templateId: string): { success: boolean; error?: string } => {
+      const target = state.clientTemplates.find((t) => t.id === templateId);
+      if (!target) {
+        return { success: false, error: 'Template not found.' };
+      }
+      const usedInSubmissions = state.clientTimesheetSubmissions.some(
+        (s) => s.templateId === templateId,
+      );
+      if (usedInSubmissions) {
+        pushToast(
+          'error',
+          'Cannot delete template',
+          `${target.templateName} (v${target.version}) is already used in historical timesheets.`,
+        );
+        return {
+          success: false,
+          error: 'Template is already used in historical timesheets.',
+        };
+      }
+      setState((prev) => ({
+        ...prev,
+        clientTemplates: prev.clientTemplates.filter((t) => t.id !== templateId),
+      }));
+      pushToast(
+        'success',
+        'Template deleted',
+        `${target.templateName} (v${target.version}) removed.`,
+      );
+      return { success: true };
+    },
+    [state.clientTemplates, state.clientTimesheetSubmissions, pushToast],
   );
 
   const setActiveClientTemplate = useCallback(
@@ -3203,11 +3273,34 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const allDates = getMonthWorkingDates(month);
       const nowIso = new Date().toISOString();
 
-      const buildInitialRows = (empName: string, empId: string): Record<string, string | number>[] => {
+      const buildInitialRows = (
+        empRecordId: string,
+        empName: string,
+        empId: string,
+      ): Record<string, string | number>[] => {
+        // Connect approved employee leave from existing timesheets/leave records
+        const empTimesheet = state.timesheets.find(
+          (t) =>
+            t.employeeRecordId === empRecordId &&
+            t.month === month &&
+            (t.status === 'Approved' ||
+              t.status === 'Manager Approval' ||
+              t.status === 'Client Approval'),
+        );
+        const approvedEntries = empTimesheet?.entries ?? {};
+        const applyHolidays =
+          Boolean(client.holidayCalendar) &&
+          client.holidayCalendar !== 'Start a new client calendar';
+
         return allDates.map((dateKey) => {
           const [y, m, d] = dateKey.split('-').map(Number);
           const dt = new Date(y, m - 1, d);
           const dayName = dt.toLocaleDateString('en-IN', { weekday: 'long' });
+          const approvedVal = approvedEntries[dateKey];
+          const isApprovedLeave =
+            approvedVal === 'SL' || approvedVal === 'AL' || approvedVal === 'ONL';
+          const isHoliday = applyHolidays && m === 12 && d === 25;
+
           const row: Record<string, string | number> = {};
           for (const col of primarySheet.columns) {
             const lower = col.header.toLowerCase();
@@ -3216,7 +3309,14 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
             else if (lower.includes('employee id') || lower.includes('emp id')) row[col.header] = empId;
             else if (lower.includes('employee name')) row[col.header] = empName;
             else if (lower === 'client') row[col.header] = client.clientName;
-            else if (col.mode === 'calculated') row[col.header] = 0;
+            else if (
+              (lower.includes('entry') || lower.includes('attendance') || lower.includes('code')) &&
+              isApprovedLeave
+            ) {
+              row[col.header] = approvedVal;
+            } else if ((lower.includes('note') || lower.includes('task')) && isHoliday) {
+              row[col.header] = 'Client Holiday';
+            } else if (col.mode === 'calculated') row[col.header] = 0;
             else row[col.header] = '';
           }
           return row;
@@ -3238,9 +3338,9 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
           employeeRecordId: emp.id,
           employeeId: emp.employeeId,
           employeeName: fullName,
-          reportingManager: emp.reportingManager,
+          reportingManager: client.defaultReportingManager || emp.reportingManager,
           status: 'Draft',
-          rows: buildInitialRows(fullName, emp.employeeId),
+          rows: buildInitialRows(emp.id, fullName, emp.employeeId),
           submittedByEmployeeId: emp.employeeId,
           submittedByEmployeeName: fullName,
           createdAt: nowIso,
@@ -3463,6 +3563,7 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         reviewTimesheetByManager,
         reviewTimesheetByClient,
         saveClientTemplate,
+        deleteClientTemplate,
         setActiveClientTemplate,
         updateClientTemplateColumns,
         generateClientTimesheetDrafts,

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -6,15 +6,23 @@ import {
 } from 'lucide-react';
 import { useHRMS } from '../context/HRMSContext';
 import type {
+  ClientExtendedFields,
   MasterEmployee,
   PurchaseOrder,
 } from '../types/hrms';
 import {
   formatDate,
   formatINR,
+  getFullName,
   getRemainingDays,
 } from '../utils/formatters';
-import { ClientFormDrawer } from '../components/clients/ClientFormDrawer';
+import {
+  ClientRulesSection,
+  INVOICE_PREP_OPTIONS,
+  TIMESHEET_APPROVAL_OPTIONS,
+  TIMESHEET_FILLING_OPTIONS,
+  TIMESHEET_FORMAT_OPTIONS,
+} from '../components/clients/ClientRulesSection';
 import { EmployeeProfileDrawer } from '../components/employees/EmployeeProfileDrawer';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 
@@ -22,13 +30,15 @@ type ClientDetailTab =
   | 'Overview'
   | 'PO Details'
   | 'Employees'
-  | 'Billing Details';
+  | 'Billing Details'
+  | 'Timesheet & Invoicing Rules';
 
 const TABS: ClientDetailTab[] = [
   'Overview',
   'PO Details',
   'Employees',
   'Billing Details',
+  'Timesheet & Invoicing Rules',
 ];
 
 function parseNumericRate(rateStr: string): number {
@@ -42,14 +52,13 @@ export const ClientDetailsPage: React.FC = () => {
   const navigate = useNavigate();
   const {
     state,
-    nextClientIdPreview,
     updateClient,
     toggleClientStatus,
+    pushToast,
   } = useHRMS();
 
   const [activeTab, setActiveTab] = useState<ClientDetailTab>('Overview');
   const [selectedPOId, setSelectedPOId] = useState<string | null>(null);
-  const [editOpen, setEditOpen] = useState(false);
   const [statusDialogOpen, setStatusDialogOpen] = useState(false);
   const [profileEmployee, setProfileEmployee] = useState<MasterEmployee | null>(null);
 
@@ -57,6 +66,69 @@ export const ClientDetailsPage: React.FC = () => {
     () => state.clients.find((c) => c.id === id || c.clientId === id) ?? null,
     [state.clients, id],
   );
+
+  const ownerOptions = useMemo(() => {
+    const set = new Set<string>([
+      'Priya Nair',
+      'Vikram Kulkarni',
+      'Ananya Rao',
+      'Shreeranjini H N',
+      'Roopashree M',
+      'Divya A',
+      'Arjun T R',
+    ]);
+    for (const emp of state.masterEmployees) {
+      set.add(getFullName(emp));
+      if (emp.reportingManager) set.add(emp.reportingManager);
+    }
+    return Array.from(set).sort();
+  }, [state.masterEmployees]);
+
+  const buildRulesFromClient = (c: typeof client): ClientExtendedFields => ({
+    timesheetFillingMode: c?.timesheetFillingMode ?? TIMESHEET_FILLING_OPTIONS[0],
+    timesheetFormat: c?.timesheetFormat ?? TIMESHEET_FORMAT_OPTIONS[0],
+    timesheetApprovalMode: c?.timesheetApprovalMode ?? TIMESHEET_APPROVAL_OPTIONS[0],
+    workweek: c?.workweek ?? '',
+    holidayCalendar: c?.holidayCalendar ?? 'Start a new client calendar',
+    followWhoFillsTimesheet: c?.followWhoFillsTimesheet ?? true,
+    timesheetRemarks: c?.timesheetRemarks ?? '',
+    invoicePreparation: c?.invoicePreparation ?? INVOICE_PREP_OPTIONS[0],
+    invoiceBulkMode: c?.invoiceBulkMode ?? 'Individually',
+    invoicingApplies: c?.invoicingApplies ?? [],
+    adm: c?.adm ?? '',
+    accountManager: c?.accountManager ?? '',
+    pnlOwner: c?.pnlOwner ?? '',
+  });
+
+  const [rulesForm, setRulesForm] = useState<ClientExtendedFields>(() =>
+    buildRulesFromClient(client),
+  );
+  const [rulesEditing, setRulesEditing] = useState(false);
+
+  useEffect(() => {
+    setRulesForm(buildRulesFromClient(client));
+    setRulesEditing(false);
+  }, [client?.id, client?.updatedAt]);
+
+  const updateRuleField = <K extends keyof ClientExtendedFields>(
+    key: K,
+    value: ClientExtendedFields[K],
+  ) => {
+    setRulesForm((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const handleSaveClientRules = () => {
+    if (!client) return;
+    if (!rulesForm.adm?.trim()) {
+      pushToast('error', 'ADM (account delivery manager) is required');
+      return;
+    }
+    updateClient(client.id, {
+      ...client,
+      ...rulesForm,
+    });
+    setRulesEditing(false);
+  };
 
   const clientPOs = useMemo(() => {
     if (!client) return [];
@@ -227,7 +299,7 @@ export const ClientDetailsPage: React.FC = () => {
           </button>
           <button
             type="button"
-            onClick={() => setEditOpen(true)}
+            onClick={() => navigate(`/clients/${client.id}/edit`)}
             className="inline-flex items-center gap-1.5 rounded bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
           >
             <Pencil className="w-3.5 h-3.5" />
@@ -773,14 +845,55 @@ export const ClientDetailsPage: React.FC = () => {
         </div>
       )}
 
-      {/* Edit Client Drawer */}
-      <ClientFormDrawer
-        open={editOpen}
-        onClose={() => setEditOpen(false)}
-        clientIdPreview={nextClientIdPreview}
-        editingClient={client}
-        onSave={(form) => updateClient(client.id, form)}
-      />
+      {/* Tab: Timesheet & Invoicing Rules */}
+      {activeTab === 'Timesheet & Invoicing Rules' && (
+        <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
+            <span className="text-xs text-slate-500">
+              {rulesEditing
+                ? `Editing rules for ${client.clientName}`
+                : `Read-only view — click Edit Rules to modify ${client.clientName}'s rules`}
+            </span>
+            {!rulesEditing ? (
+              <button
+                type="button"
+                onClick={() => setRulesEditing(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                Edit Rules
+              </button>
+            ) : (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRulesForm(buildRulesFromClient(client));
+                    setRulesEditing(false);
+                  }}
+                  className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveClientRules}
+                  className="rounded-lg bg-blue-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
+                >
+                  Save Rules
+                </button>
+              </div>
+            )}
+          </div>
+
+          <ClientRulesSection
+            values={rulesForm}
+            ownerOptions={ownerOptions}
+            disabled={!rulesEditing}
+            onChange={updateRuleField}
+          />
+        </div>
+      )}
 
       {/* Employee 360 Modal */}
       <EmployeeProfileDrawer
