@@ -59,7 +59,7 @@ import {
   REQUIRED_ONBOARDING_FORMS,
 } from '../templates/offerLetterTemplate';
 import {
-  generateEmploymentLetterPdf,
+  buildEmploymentPdfFileName,
   generateOfferLetterPdf,
 } from '../services/pdfService';
 
@@ -104,7 +104,7 @@ interface HRMSContextValue {
   sendDocumentsRequestEmail: (id: string, subject: string, body: string, selectedDocIds?: string[]) => { success: boolean; error?: string };
   confirmDocumentsReceived: (id: string, verifiedDocIds: string[]) => { success: boolean; error?: string };
   mapCandidateClientPo: (id: string, clientName: string, poNumber: string) => { success: boolean; error?: string };
-  generateEmploymentLetter: (id: string) => { success: boolean; error?: string };
+  generateEmploymentLetter: (id: string, letter?: { text: string; templateName: string }) => { success: boolean; error?: string };
   sendEmploymentLetter: (id: string) => { success: boolean; error?: string };
   markCandidateJoined: (id: string, actualJoiningDate?: string) => { success: boolean; employeeId?: string; error?: string };
   addMasterEmployee: (input: NewMasterEmployee) => { error?: string };
@@ -1504,7 +1504,7 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 
   const generateEmploymentLetter = useCallback(
-    (id: string): { success: boolean; error?: string } => {
+    (id: string, letter?: { text: string; templateName: string }): { success: boolean; error?: string } => {
       const candidate = state.joiningCandidates.find((jc) => jc.id === id);
       if (!candidate) return { success: false, error: 'Candidate not found.' };
       if (!candidate.documentsReceivedAt) {
@@ -1533,8 +1533,8 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       try {
-        const renderedText = populateEmploymentLetterTemplate(candidate);
-        const fileName = generateEmploymentLetterPdf(candidate, false);
+        const renderedText = letter?.text ?? populateEmploymentLetterTemplate(candidate);
+        const fileName = buildEmploymentPdfFileName(candidate);
         const nowIso = new Date().toISOString();
 
         setState((prev) => ({
@@ -1544,6 +1544,7 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
               ? {
                 ...jc,
                 generatedEmploymentLetter: {
+                  templateName: letter?.templateName,
                   letterNumber: jc.offerNumber.replace('/OL-', '/EL-'),
                   confirmedDoj: jc.actualJoiningDate,
                   generatedAt: nowIso,
@@ -1631,7 +1632,7 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
           'Already in Master Employee',
           `${getFullName(candidate)} already exists as ${existingEmployee.employeeId}. Duplicate prevented.`,
         );
-        persistJoiningStatus(candidate.candidateId, 'Master Employee', candidate.clientName, candidate.poNumber);
+        if (!candidate.generatedEmploymentLetter.templateName) persistJoiningStatus(candidate.candidateId, 'Master Employee', candidate.clientName, candidate.poNumber);
         return { success: true };
       }
 
@@ -1721,7 +1722,7 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         'Simulated Employment Letter Sent',
         `Sent to ${candidate.email} with ${candidate.generatedEmploymentLetter.fileName}. Candidate transferred to Master Employee.`,
       );
-      persistJoiningStatus(candidate.candidateId, 'Master Employee', candidate.clientName, candidate.poNumber);
+      if (!candidate.generatedEmploymentLetter.templateName) persistJoiningStatus(candidate.candidateId, 'Master Employee', candidate.clientName, candidate.poNumber);
       return { success: true };
     },
     [state.joiningCandidates, state.masterEmployees, state.counters.employeeSeq, persistJoiningStatus, pushToast],

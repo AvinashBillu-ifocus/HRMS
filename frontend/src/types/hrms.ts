@@ -240,6 +240,7 @@ export interface OfferLetterDraft {
 }
 
 export interface GeneratedEmploymentDocument {
+  templateName?: string;
   letterNumber: string;
   confirmedDoj: string;
   generatedAt: string;
