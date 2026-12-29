@@ -182,6 +182,20 @@ export function buildEmploymentPdfFileName(candidate: JoiningCandidate): string 
 }
 
 export function generateEmploymentLetterPdf(candidate: JoiningCandidate, download = true): string {
+  const saved = candidate.generatedEmploymentLetter;
+  if (saved?.templateName) {
+    if (download) {
+      const pdf = new jsPDF();
+      pdf.setFontSize(10);
+      const lines: string[] = pdf.splitTextToSize(saved.renderedText.replace(/₹/g, 'INR '), 172);
+      lines.forEach((line, i) => {
+        if (i && i % 50 === 0) pdf.addPage();
+        pdf.text(line, 19, 20 + (i % 50) * 5.1);
+      });
+      pdf.save(saved.fileName);
+    }
+    return saved.fileName;
+  }
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',

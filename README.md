@@ -26,6 +26,7 @@ npm run preview
 2. **Candidate Join** — Sequential Status dropdown for document email, document receipt, Client & PO mapping, Joined confirmation and employment-letter sending. Employment-letter sending transfers the candidate to Master Employee once and prevents duplicate employee creation.
 3. **Master Employee** — Displays active/on-notice/inactive employees with inline Birthday, Change Request, and Resignation alerts beside the employee name, full Employee Profile drawer, column selection, CSV export, and pagination.
    The Actions filter shows employees with upcoming birthdays, pending change requests, or resignation records while preserving the existing table and Actions menu.
+   The initial employee data is seeded from `Employee Master - Dummy Financial Data.xlsx`, including 229 Master Employee records and workbook-derived Client and PO data.
 4. **Offer Letter Workspace** — Full-screen, four-page editable offer letter editor using the application-managed `public/Offer Letter.docx` template, with candidate and employment fields, compensation calculations, clause/document management, direct document editing, formatting controls, page navigation, validation, candidate-specific draft persistence, and four-page PDF export.
 5. **Clients & PO** — Manage clients and purchase orders, including client details, PO allocations, expiry/reminder workflows, and PO/client mappings used by Candidate Join.
 
