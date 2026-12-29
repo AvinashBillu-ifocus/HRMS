@@ -1,6 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
-  AlertCircle,
   Bell,
   Download,
   Eye,
@@ -23,10 +22,8 @@ import type {
 } from '../types/hrms';
 import { formatDate, formatINR, getFullName, isJoiningDateReached } from '../utils/formatters';
 import { downloadFileById, getFileFromStore, saveFileToStore } from '../services/fileStore';
-import {
-  buildDocumentsRequestEmail,
-  populateEmploymentLetterTemplate,
-} from '../templates/offerLetterTemplate';
+import { buildDocumentsRequestEmail } from '../templates/offerLetterTemplate';
+import { EmploymentLetters } from '../components/employment/EmploymentLetters';
 import { onboardingFormUrl, requiredJoiningDocuments } from '../templates/onboardingForms';
 import {
   generateEmploymentLetterPdf,
@@ -59,8 +56,6 @@ export const CandidateJoinPage: React.FC = () => {
     sendDocumentsRequestEmail,
     confirmDocumentsReceived,
     mapCandidateClientPo,
-    generateEmploymentLetter,
-    sendEmploymentLetter,
     markCandidateJoined,
     pushToast,
   } = useHRMS();
@@ -239,11 +234,6 @@ export const CandidateJoinPage: React.FC = () => {
 
     return base;
   }, [historyCandidate]);
-
-  const empLetterPreview = useMemo(
-    () => (empLetterCandidate ? populateEmploymentLetterTemplate(empLetterCandidate) : ''),
-    [empLetterCandidate],
-  );
 
   const openDocumentsDrawer = (candidate: JoiningCandidate) => {
     const template = buildDocumentsRequestEmail(candidate);
@@ -1266,74 +1256,7 @@ export const CandidateJoinPage: React.FC = () => {
         )}
       </Drawer>
 
-      {/* Step 2: Employment Letter Drawer */}
-      <Drawer
-        open={Boolean(empLetterCandidate)}
-        onClose={() => setEmpLetterCandidateId(null)}
-        title="Employment Letter"
-        centered
-        subtitle={
-          empLetterCandidate
-            ? `${getFullName(empLetterCandidate)} — ${empLetterCandidate.designation} · DOJ: ${formatDate(empLetterCandidate.actualJoiningDate || empLetterCandidate.dateOfJoining)}`
-            : undefined
-        }
-        widthClass="max-w-2xl"
-        footer={
-          empLetterCandidate && (
-            <>
-              <button
-                type="button"
-                onClick={() => setEmpLetterCandidateId(null)}
-                className="rounded border border-neutral-300 bg-white px-3.5 py-1.5 text-xs font-medium text-neutral-800 hover:bg-neutral-100"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={!empLetterCandidate.actualJoiningDate?.trim()}
-                onClick={() => generateEmploymentLetter(empLetterCandidate.id)}
-                className="rounded border border-blue-600 bg-white px-3.5 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-45"
-              >
-                Generate Employment Letter
-              </button>
-              <button
-                type="button"
-                disabled={
-                  !empLetterCandidate.actualJoiningDate?.trim() ||
-                  !empLetterCandidate.generatedEmploymentLetter ||
-                  empLetterCandidate.generatedEmploymentLetter.confirmedDoj !==
-                  empLetterCandidate.actualJoiningDate
-                }
-                onClick={() => {
-                  const res = sendEmploymentLetter(empLetterCandidate.id);
-                  if (res.success) setEmpLetterCandidateId(null);
-                }}
-                className="rounded bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-45"
-              >
-                Send Employment Letter
-              </button>
-            </>
-          )
-        }
-      >
-        {empLetterCandidate && (
-          <div className="space-y-4">
-            {!empLetterCandidate.actualJoiningDate?.trim() && (
-              <div className="flex items-center gap-2 rounded border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700">
-                <AlertCircle className="w-4 h-4 shrink-0" />
-                <span>Please set a valid confirmed DOJ in the table before generating the letter.</span>
-              </div>
-            )}
-
-            <div className="rounded border border-neutral-200 bg-white shadow-sm">
-              <div className="h-1.5 w-full bg-blue-600 rounded-t" />
-              <div className="p-5 sm:p-6 whitespace-pre-wrap text-[12.5px] leading-relaxed text-neutral-900 font-sans">
-                {empLetterPreview}
-              </div>
-            </div>
-          </div>
-        )}
-      </Drawer>
+      <EmploymentLetters candidate={empLetterCandidate} close={() => setEmpLetterCandidateId(null)} />
 
       {mappingCandidate && (
         <div className="fixed inset-0 z-[100] flex h-screen w-screen items-center justify-center bg-black/30 p-4">
