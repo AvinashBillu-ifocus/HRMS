@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type {
   ActivityHistoryEntry,
   CandidateFormData,
@@ -45,6 +45,7 @@ import {
   getMandatoryWorkingDates,
   getMonthWorkingDates,
 } from '../utils/timesheetUtils';
+import { requiredJoiningDocuments } from '../templates/onboardingForms';
 import {
   buildDocumentsRequestEmail,
   buildEmploymentLetterEmailContent,
@@ -55,7 +56,7 @@ import {
   REQUIRED_ONBOARDING_FORMS,
 } from '../templates/offerLetterTemplate';
 import {
-  generateEmploymentLetterPdf,
+  buildEmploymentPdfFileName,
   generateOfferLetterPdf,
 } from '../services/pdfService';
 
@@ -100,9 +101,10 @@ interface HRMSContextValue {
   sendDocumentsRequestEmail: (id: string, subject: string, body: string, selectedDocIds?: string[]) => { success: boolean; error?: string };
   confirmDocumentsReceived: (id: string, verifiedDocIds: string[]) => { success: boolean; error?: string };
   mapCandidateClientPo: (id: string, clientName: string, poNumber: string) => { success: boolean; error?: string };
-  generateEmploymentLetter: (id: string) => { success: boolean; error?: string };
+  generateEmploymentLetter: (id: string, letter?: { text: string; templateName: string }) => { success: boolean; error?: string };
   sendEmploymentLetter: (id: string) => { success: boolean; error?: string };
   markCandidateJoined: (id: string, actualJoiningDate?: string) => { success: boolean; employeeId?: string; error?: string };
+  addMasterEmployee: (input: NewMasterEmployee) => { error?: string };
   updateMasterEmployee: (id: string, patch: Partial<MasterEmployee>) => void;
   uploadMasterEmployeeDocument: (empId: string, name: string, type: string) => void;
   sendEmployeeReminder: (empId: string, subject: string, body: string) => { success: boolean; error?: string };
@@ -168,11 +170,15 @@ interface HRMSContextValue {
   saveClientTemplate: (input: {
     clientId: string;
     month?: string;
+    startDate?: string;
+    endDate?: string;
     templateName: string;
     fileName: string;
     sheets: ClientTemplateSheet[];
     setActive?: boolean;
+    isReplace?: boolean;
   }) => { success: boolean; template?: ClientTimesheetTemplate; error?: string };
+  deleteClientTemplate: (templateId: string) => { success: boolean; error?: string };
   setActiveClientTemplate: (templateId: string) => void;
   updateClientTemplateColumns: (
     templateId: string,
@@ -206,6 +212,17 @@ interface HRMSContextValue {
 
 const HRMSContext = createContext<HRMSContextValue | undefined>(undefined);
 
+type NewMasterEmployee = Omit<MasterEmployee,
+  'id' | 'employeeId' | 'createdAt' | 'updatedAt' | 'history' | 'documents' | 'annualCtcWords' |
+  'monthlyGross' | 'basicSalary' | 'hra' | 'specialAllowance' | 'resignation' | 'candidateId'>;
+
+function salaryBreakdown(annualCtc: number) {
+  const monthlyGross = Math.round((annualCtc / 12) * 0.92);
+  const basicSalary = Math.round(monthlyGross * 0.5);
+  const hra = Math.round(monthlyGross * 0.25);
+  return { monthlyGross, basicSalary, hra, specialAllowance: monthlyGross - basicSalary - hra };
+}
+
 function createHistoryEntry(action: string, description?: string, timestamp?: string): ActivityHistoryEntry {
   return {
     id: `hist-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -221,7 +238,26 @@ function createResponseToken(candidateId: string): string {
 }
 
 export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [state, setState] = useState<HRMSState>(() => loadHRMSState());
+  const [initial] = useState(() => {
+    try {
+      return loadHRMSState();
+    } catch (error) {
+      console.error('HRMS storage initialization failed', error);
+      return null;
+    }
+  });
+  if (!initial) {
+    return <div role="alert" className="mx-auto max-w-xl p-8">
+      <h1 className="font-semibold">HRMS could not safely load the saved records.</h1>
+      <p>Keep the browser data intact. Back up the v8 and v13 storage entries and check
+        for invalid data or insufficient browser storage before reloading.</p>
+    </div>;
+  }
+  return <LoadedHRMSProvider initial={initial}>{children}</LoadedHRMSProvider>;
+};
+
+function LoadedHRMSProvider({ initial, children }: { initial: HRMSState; children: React.ReactNode }) {
+  const [state, setState] = useState(initial);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const dismissToast = useCallback((id: string) => {
@@ -252,9 +288,15 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [pushToast],
   );
 
+  const saveFailureReported = useRef(false);
   useEffect(() => {
-    saveHRMSState(state);
-  }, [state]);
+    if (state === initial) return;
+    const saved = saveHRMSState(state);
+    if (!saved && !saveFailureReported.current) {
+      pushToast('error', 'Changes not saved', 'Check browser storage and other open HRMS tabs before continuing.');
+    }
+    saveFailureReported.current = !saved;
+  }, [state, initial, pushToast]);
 
   useEffect(() => {
     setState((prev) => {
@@ -522,6 +564,13 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (!candidate) return { success: false, error: 'Candidate not found.' };
 
       const nameParts = draft.candidateName.trim().split(/\s+/);
+      const regenerating = candidate.status === 'Rejected';
+      const renewal = regenerating ? {
+        responseToken: createResponseToken(candidate.candidateId),
+        offerSentAt: undefined,
+        reminderSentAt: undefined,
+        respondedAt: undefined,
+      } : {};
       const firstName = nameParts.shift() || '';
       const lastName = nameParts.join(' ') || firstName;
       const cleanedRenderedHtml = draft.renderedHtml.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
@@ -550,10 +599,14 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       setState((prev) => ({
         ...prev,
+        counters: regenerating
+          ? { ...prev.counters, offerSeq: prev.counters.offerSeq + 1 }
+          : prev.counters,
         offeredCandidates: prev.offeredCandidates.map((c) => {
           if (c.id !== id) return c;
           return {
             ...c,
+            ...renewal,
             salutation: draft.salutation,
             firstName,
             lastName,
@@ -586,7 +639,9 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       pushToast(
         'success',
         'Offer Letter Generated',
-        'The latest offer letter draft was generated and saved.',
+        regenerating
+          ? 'Review the new PDF under View Offer, then select Send in the status menu.'
+          : 'The latest offer letter draft was generated and saved.',
       );
       return { success: true };
     },
@@ -663,7 +718,7 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
     (id: string): { success: boolean; responseUrl?: string; error?: string } => {
       const candidate = state.offeredCandidates.find((c) => c.id === id);
       if (!candidate) return { success: false, error: 'Candidate not found.' };
-      if (!candidate.generatedOffer) {
+      if (candidate.status === 'Rejected' || !candidate.generatedOffer) {
         return { success: false, error: 'Please generate the offer letter before sending.' };
       }
       if (candidate.status === 'Awaiting Response' && candidate.offerSentAt) {
@@ -1346,7 +1401,7 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         'Simulated Document Request Sent',
         `Sent to ${candidate.email} with NDA and required forms. Status set to Awaiting Documents.`,
       );
-      persistJoiningStatus(candidate.candidateId, 'Awaiting Documents');
+      persistJoiningStatus(candidate.candidateId, 'Awaiting Documents', candidate.clientName, candidate.poNumber);
       return { success: true };
     },
     [state.joiningCandidates, persistJoiningStatus, pushToast],
@@ -1362,7 +1417,14 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (!candidate.documentsEmailSentAt) {
         return { success: false, error: 'Send the document request email first.' };
       }
+      const required = requiredJoiningDocuments(candidate);
+      if (!required.length || !required.every((doc) => verifiedDocIds.includes(doc.id))) {
+        return { success: false, error: 'Select all required documents before confirming receipt.' };
+      }
 
+      const nextStatus = candidate.clientName?.trim() && candidate.poNumber?.trim()
+        ? 'Awaiting Joining'
+        : 'Map Client & PO';
       const nowIso = new Date().toISOString();
       setState((prev) => ({
         ...prev,
@@ -1370,12 +1432,11 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
           jc.id === id
             ? {
               ...jc,
-              joiningStatus: 'Map Client & PO',
+              joiningStatus: nextStatus,
               documentsReceivedAt: nowIso,
-              documentChecks: jc.documentChecks.map((d) => ({
-                ...d,
-                verified: verifiedDocIds.length > 0 ? verifiedDocIds.includes(d.id) : true,
-              })),
+              documentChecks: jc.documentChecks.map((doc) =>
+                required.some((item) => item.id === doc.id) ? { ...doc, verified: true } : doc,
+              ),
               history: [
                 ...(jc.history || []),
                 createHistoryEntry(
@@ -1393,9 +1454,9 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       pushToast(
         'success',
         'Documents Confirmed',
-        `Required documents verified for ${getFullName(candidate)}. Map Client & PO is now enabled.`,
+        `Required documents verified for ${getFullName(candidate)}. Next step is ${nextStatus}.`,
       );
-      persistJoiningStatus(candidate.candidateId, 'Map Client & PO');
+      persistJoiningStatus(candidate.candidateId, nextStatus, candidate.clientName, candidate.poNumber);
       return { success: true };
     },
     [state.joiningCandidates, persistJoiningStatus, pushToast],
@@ -1462,7 +1523,7 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 
   const generateEmploymentLetter = useCallback(
-    (id: string): { success: boolean; error?: string } => {
+    (id: string, letter?: { text: string; templateName: string }): { success: boolean; error?: string } => {
       const candidate = state.joiningCandidates.find((jc) => jc.id === id);
       if (!candidate) return { success: false, error: 'Candidate not found.' };
       if (!candidate.documentsReceivedAt) {
@@ -1491,8 +1552,8 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       try {
-        const renderedText = populateEmploymentLetterTemplate(candidate);
-        const fileName = generateEmploymentLetterPdf(candidate, false);
+        const renderedText = letter?.text ?? populateEmploymentLetterTemplate(candidate);
+        const fileName = buildEmploymentPdfFileName(candidate);
         const nowIso = new Date().toISOString();
 
         setState((prev) => ({
@@ -1502,6 +1563,7 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
               ? {
                 ...jc,
                 generatedEmploymentLetter: {
+                  templateName: letter?.templateName,
                   letterNumber: jc.offerNumber.replace('/OL-', '/EL-'),
                   confirmedDoj: jc.actualJoiningDate,
                   generatedAt: nowIso,
@@ -1589,12 +1651,11 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
           'Already in Master Employee',
           `${getFullName(candidate)} already exists as ${existingEmployee.employeeId}. Duplicate prevented.`,
         );
-        persistJoiningStatus(candidate.candidateId, 'Master Employee', candidate.clientName, candidate.poNumber);
+        if (!candidate.generatedEmploymentLetter.templateName) persistJoiningStatus(candidate.candidateId, 'Master Employee', candidate.clientName, candidate.poNumber);
         return { success: true };
       }
 
       const empId = generateEmployeeId(state.counters.employeeSeq);
-      const monthlyGross = Math.round((candidate.annualCtc / 12) * 0.92);
       const documents: EmployeeDocument[] = [];
       if (candidate.generatedOffer) {
         documents.push({
@@ -1657,10 +1718,7 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         panNumber: 'Pending',
         annualCtc: candidate.annualCtc,
         annualCtcWords: candidate.annualCtcWords,
-        monthlyGross,
-        basicSalary: Math.round(monthlyGross * 0.5),
-        hra: Math.round(monthlyGross * 0.25),
-        specialAllowance: monthlyGross - Math.round(monthlyGross * 0.5) - Math.round(monthlyGross * 0.25),
+        ...salaryBreakdown(candidate.annualCtc),
         documents,
         history: [
           ...(candidate.history || []),
@@ -1683,7 +1741,7 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         'Simulated Employment Letter Sent',
         `Sent to ${candidate.email} with ${candidate.generatedEmploymentLetter.fileName}. Candidate transferred to Master Employee.`,
       );
-      persistJoiningStatus(candidate.candidateId, 'Master Employee', candidate.clientName, candidate.poNumber);
+      if (!candidate.generatedEmploymentLetter.templateName) persistJoiningStatus(candidate.candidateId, 'Master Employee', candidate.clientName, candidate.poNumber);
       return { success: true };
     },
     [state.joiningCandidates, state.masterEmployees, state.counters.employeeSeq, persistJoiningStatus, pushToast],
@@ -1736,6 +1794,32 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
     },
     [state.joiningCandidates, persistJoiningStatus, pushToast],
   );
+
+  const addMasterEmployee = (input: NewMasterEmployee): { error?: string } => {
+    const duplicate = state.masterEmployees.find((emp) =>
+      emp.email.trim().toLowerCase() === input.email.toLowerCase() ||
+      emp.panNumber?.trim().toUpperCase() === input.panNumber);
+    if (duplicate) return { error: `Email or PAN already belongs to employee ${duplicate.employeeId}.` };
+
+    let seq = state.counters.employeeSeq;
+    while (state.masterEmployees.some((emp) => emp.employeeId === generateEmployeeId(seq))) seq++;
+    const employeeId = generateEmployeeId(seq);
+    const now = new Date().toISOString();
+    const employee: MasterEmployee = {
+      ...input, id: `emp-${crypto.randomUUID()}`, employeeId,
+      annualCtcWords: convertAmountToIndianWords(input.annualCtc),
+      ...salaryBreakdown(input.annualCtc),
+      documents: [], createdAt: now, updatedAt: now,
+      history: [createHistoryEntry('Employee added', `Added directly to Master Employee as ${employeeId}.`, now)],
+    };
+    setState((prev) => ({
+      ...prev,
+      masterEmployees: [employee, ...prev.masterEmployees],
+      counters: { ...prev.counters, employeeSeq: seq + 1 },
+    }));
+    pushToast('success', 'Employee Added', `${getFullName(employee)} (${employeeId}) added to Master Employee.`);
+    return {};
+  };
 
   const updateMasterEmployee = useCallback(
     (id: string, patch: Partial<MasterEmployee>) => {
@@ -2963,10 +3047,13 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
     (input: {
       clientId: string;
       month?: string;
+      startDate?: string;
+      endDate?: string;
       templateName: string;
       fileName: string;
       sheets: ClientTemplateSheet[];
       setActive?: boolean;
+      isReplace?: boolean;
     }): { success: boolean; template?: ClientTimesheetTemplate; error?: string } => {
       const client = state.clients.find((c) => c.clientId === input.clientId || c.id === input.clientId);
       if (!client) {
@@ -2978,22 +3065,51 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         pushToast('error', 'Template name is required');
         return { success: false, error: 'Template name is required.' };
       }
+      if (input.startDate && input.endDate && input.endDate < input.startDate) {
+        pushToast('error', 'Timesheet End Date must be on or after Start Date');
+        return { success: false, error: 'Invalid date range.' };
+      }
       const existingForClient = state.clientTemplates.filter(
         (t) => t.clientId === client.clientId,
       );
+      if (!input.isReplace && input.startDate && input.endDate) {
+        const duplicateActive = existingForClient.find(
+          (t) =>
+            t.isActive &&
+            t.startDate === input.startDate &&
+            t.endDate === input.endDate,
+        );
+        if (duplicateActive) {
+          pushToast(
+            'error',
+            `Active template already exists for ${client.clientName}`,
+            `An active template (${duplicateActive.templateName} v${duplicateActive.version}) already covers ${input.startDate} to ${input.endDate}. Use Replace to upload a new version.`,
+          );
+          return {
+            success: false,
+            error: 'Duplicate active template for the same client and period.',
+          };
+        }
+      }
       const maxVersion = existingForClient.reduce(
-        (m, t) => (t.templateName.toLowerCase() === trimmedName.toLowerCase() ? Math.max(m, t.version) : m),
+        (m, t) =>
+          input.isReplace || t.templateName.toLowerCase() === trimmedName.toLowerCase()
+            ? Math.max(m, t.version)
+            : m,
         0,
       );
       const nextVersion = maxVersion + 1;
       const shouldActivate = input.setActive ?? true;
       const nowIso = new Date().toISOString();
+      const derivedMonth = input.month || (input.startDate ? input.startDate.slice(0, 7) : undefined);
 
       const newTemplate: ClientTimesheetTemplate = {
         id: `ctpl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         clientId: client.clientId,
         clientName: client.clientName,
-        month: input.month,
+        month: derivedMonth,
+        startDate: input.startDate,
+        endDate: input.endDate,
         templateName: trimmedName,
         version: nextVersion,
         isActive: shouldActivate,
@@ -3011,7 +3127,7 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
           ...prev.clientTemplates.map((t) =>
             shouldActivate &&
             t.clientId === client.clientId &&
-            (!input.month || !t.month || t.month === input.month)
+            (!derivedMonth || !t.month || t.month === derivedMonth)
               ? { ...t, isActive: false }
               : t,
           ),
@@ -3020,11 +3136,45 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       pushToast(
         'success',
         `Saved ${client.clientName} template v${nextVersion}`,
-        `${trimmedName}${input.month ? ` · ${formatMonthLabel(input.month)}` : ''}`,
+        `${trimmedName}${derivedMonth ? ` · ${formatMonthLabel(derivedMonth)}` : ''}`,
       );
       return { success: true, template: newTemplate };
     },
     [state.clients, state.clientTemplates, pushToast],
+  );
+
+  const deleteClientTemplate = useCallback(
+    (templateId: string): { success: boolean; error?: string } => {
+      const target = state.clientTemplates.find((t) => t.id === templateId);
+      if (!target) {
+        return { success: false, error: 'Template not found.' };
+      }
+      const usedInSubmissions = state.clientTimesheetSubmissions.some(
+        (s) => s.templateId === templateId,
+      );
+      if (usedInSubmissions) {
+        pushToast(
+          'error',
+          'Cannot delete template',
+          `${target.templateName} (v${target.version}) is already used in historical timesheets.`,
+        );
+        return {
+          success: false,
+          error: 'Template is already used in historical timesheets.',
+        };
+      }
+      setState((prev) => ({
+        ...prev,
+        clientTemplates: prev.clientTemplates.filter((t) => t.id !== templateId),
+      }));
+      pushToast(
+        'success',
+        'Template deleted',
+        `${target.templateName} (v${target.version}) removed.`,
+      );
+      return { success: true };
+    },
+    [state.clientTemplates, state.clientTimesheetSubmissions, pushToast],
   );
 
   const setActiveClientTemplate = useCallback(
@@ -3139,11 +3289,34 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const allDates = getMonthWorkingDates(month);
       const nowIso = new Date().toISOString();
 
-      const buildInitialRows = (empName: string, empId: string): Record<string, string | number>[] => {
+      const buildInitialRows = (
+        empRecordId: string,
+        empName: string,
+        empId: string,
+      ): Record<string, string | number>[] => {
+        // Connect approved employee leave from existing timesheets/leave records
+        const empTimesheet = state.timesheets.find(
+          (t) =>
+            t.employeeRecordId === empRecordId &&
+            t.month === month &&
+            (t.status === 'Approved' ||
+              t.status === 'Manager Approval' ||
+              t.status === 'Client Approval'),
+        );
+        const approvedEntries = empTimesheet?.entries ?? {};
+        const applyHolidays =
+          Boolean(client.holidayCalendar) &&
+          client.holidayCalendar !== 'Start a new client calendar';
+
         return allDates.map((dateKey) => {
           const [y, m, d] = dateKey.split('-').map(Number);
           const dt = new Date(y, m - 1, d);
           const dayName = dt.toLocaleDateString('en-IN', { weekday: 'long' });
+          const approvedVal = approvedEntries[dateKey];
+          const isApprovedLeave =
+            approvedVal === 'SL' || approvedVal === 'AL' || approvedVal === 'ONL';
+          const isHoliday = applyHolidays && m === 12 && d === 25;
+
           const row: Record<string, string | number> = {};
           for (const col of primarySheet.columns) {
             const lower = col.header.toLowerCase();
@@ -3152,7 +3325,14 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
             else if (lower.includes('employee id') || lower.includes('emp id')) row[col.header] = empId;
             else if (lower.includes('employee name')) row[col.header] = empName;
             else if (lower === 'client') row[col.header] = client.clientName;
-            else if (col.mode === 'calculated') row[col.header] = 0;
+            else if (
+              (lower.includes('entry') || lower.includes('attendance') || lower.includes('code')) &&
+              isApprovedLeave
+            ) {
+              row[col.header] = approvedVal;
+            } else if ((lower.includes('note') || lower.includes('task')) && isHoliday) {
+              row[col.header] = 'Client Holiday';
+            } else if (col.mode === 'calculated') row[col.header] = 0;
             else row[col.header] = '';
           }
           return row;
@@ -3174,9 +3354,9 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
           employeeRecordId: emp.id,
           employeeId: emp.employeeId,
           employeeName: fullName,
-          reportingManager: emp.reportingManager,
+          reportingManager: client.defaultReportingManager || emp.reportingManager,
           status: 'Draft',
-          rows: buildInitialRows(fullName, emp.employeeId),
+          rows: buildInitialRows(emp.id, fullName, emp.employeeId),
           submittedByEmployeeId: emp.employeeId,
           submittedByEmployeeName: fullName,
           createdAt: nowIso,
@@ -3371,6 +3551,7 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         generateEmploymentLetter,
         sendEmploymentLetter,
         markCandidateJoined,
+        addMasterEmployee,
         updateMasterEmployee,
         uploadMasterEmployeeDocument,
         sendEmployeeReminder,
@@ -3398,6 +3579,7 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
         reviewTimesheetByManager,
         reviewTimesheetByClient,
         saveClientTemplate,
+        deleteClientTemplate,
         setActiveClientTemplate,
         updateClientTemplateColumns,
         generateClientTimesheetDrafts,
@@ -3410,7 +3592,7 @@ export const HRMSProvider: React.FC<{ children: React.ReactNode }> = ({ children
       {children}
     </HRMSContext.Provider>
   );
-};
+}
 
 export function useHRMS(): HRMSContextValue {
   const ctx = useContext(HRMSContext);

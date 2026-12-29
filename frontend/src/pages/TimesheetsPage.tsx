@@ -1,34 +1,78 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
-  CalendarDays,
+  Bell,
+  Calendar,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Download,
+  Eye,
+  FileSpreadsheet,
   Filter,
   History,
-  Save,
+  MoreVertical,
+  RefreshCw,
+  Search,
   Send,
   X,
+  XCircle,
 } from 'lucide-react';
 import { useHRMS } from '../context/HRMSContext';
-import type { TimesheetEntryCode, TimesheetStatus } from '../types/hrms';
+import {
+  Client,
+  ClientTemplateColumnConfig,
+  ClientTimesheetSubmission,
+  ClientTimesheetTemplate,
+  MasterEmployee,
+  PurchaseOrder,
+  TimesheetEntryCode,
+  TimesheetRecord,
+  TimesheetStatus,
+} from '../types/hrms';
 import { formatDateTime, getFullName } from '../utils/formatters';
 import {
   formatMonthLabel,
-  getMandatoryWorkingDates,
   getMonthWorkingDates,
   getTimesheetStatusBadgeClass,
   summarizeTimesheetEntries,
   TIMESHEET_ENTRY_OPTIONS,
 } from '../utils/timesheetUtils';
 import { TimesheetCalendarGrid } from '../components/timesheets/TimesheetCalendarGrid';
-import { ConfirmDialog } from '../components/ui/ConfirmDialog';
-import { buildEmployeeClientMap, exportTimesheetsToXlsx, resolveTimesheetClient } from '../utils/timesheetExcel';
+import { EmployeeProfileDrawer } from '../components/employees/EmployeeProfileDrawer';
+import { exportTimesheetsToXlsx } from '../utils/timesheetExcel';
 
-const TIMESHEET_FILTER_STATUSES: ('All' | TimesheetStatus | 'Not Sent')[] = [
+type FormatTabKey = 'ALL' | 'Normal' | 'Client' | 'Both';
+type DraftDeliveryStatus = 'Sent' | 'Not Sent' | 'Failed';
+
+const REMINDERS_STORAGE_KEY = 'ifocus_hrms_timesheet_reminders_v1';
+
+interface TimesheetReminder {
+  employeeRecordId: string;
+  employeeId: string;
+  employeeName: string;
+  month: string;
+  dueDate: string;
+  message: string;
+  createdAt: string;
+}
+
+const SUBMISSION_STATUS_ORDER: Record<string, number> = {
+  Draft: 1,
+  'Returned to Employee': 2,
+  'Employee Submitted': 3,
+  'Finance Review': 4,
+  'Finance Verified': 5,
+  'Manager Approval': 6,
+  'Client Approval': 7,
+  Approved: 8,
+  Rejected: 9,
+};
+
+const SUBMISSION_FILTER_STATUSES: ('All' | TimesheetStatus | 'Submitted')[] = [
   'All',
   'Draft',
-  'Employee Submitted',
+  'Submitted',
   'Finance Review',
   'Returned to Employee',
   'Finance Verified',
@@ -36,8 +80,97 @@ const TIMESHEET_FILTER_STATUSES: ('All' | TimesheetStatus | 'Not Sent')[] = [
   'Client Approval',
   'Approved',
   'Rejected',
-  'Not Sent',
 ];
+
+interface EmployeeClientAllocation {
+  clientId: string;
+  clientName: string;
+}
+
+interface DeliveryResultItem {
+  employeeRecordId: string;
+  employeeId: string;
+  employeeName: string;
+  formatLabel: string;
+  outcome: 'Sent' | 'Skipped' | 'Failed';
+  message: string;
+}
+
+function buildEmployeeAllocationMap(
+  purchaseOrders: PurchaseOrder[],
+): Map<string, EmployeeClientAllocation> {
+  const map = new Map<string, EmployeeClientAllocation>();
+  for (const po of purchaseOrders) {
+    if (!po.clientName || !po.clientId) continue;
+    for (const alloc of po.allocations) {
+      if (alloc.employeeRecordId && !map.has(alloc.employeeRecordId)) {
+        map.set(alloc.employeeRecordId, { clientId: po.clientId, clientName: po.clientName });
+      }
+      if (alloc.employeeId && !map.has(alloc.employeeId)) {
+        map.set(alloc.employeeId, { clientId: po.clientId, clientName: po.clientName });
+      }
+    }
+  }
+  return map;
+}
+
+function resolveEmployeeAllocation(
+  emp: MasterEmployee,
+  allocationMap: Map<string, EmployeeClientAllocation>,
+): EmployeeClientAllocation | null {
+  return allocationMap.get(emp.id) ?? allocationMap.get(emp.employeeId) ?? null;
+}
+
+function resolveTimesheetClient(
+  ts: TimesheetRecord,
+  allocationMap: Map<string, EmployeeClientAllocation>,
+): string {
+  return (
+    allocationMap.get(ts.employeeRecordId)?.clientName ||
+    allocationMap.get(ts.employeeId)?.clientName ||
+    'Not Assigned'
+  );
+}
+
+function computeCalculatedValue(
+  col: ClientTemplateColumnConfig,
+  row: Record<string, string | number>,
+  allColumns: ClientTemplateColumnConfig[],
+): string | number {
+  if (col.formula === 'HOURS_BY_CODE') {
+    for (const c of allColumns) {
+      const v = String(row[c.header] ?? '').trim();
+      if (v === '8hrs') return 8;
+      if (v === 'SL' || v === 'AL' || v === 'ONL') return 0;
+    }
+    return 0;
+  }
+  if (col.formula === 'SUM_WORKING_DAYS') {
+    let sum = 0;
+    for (const c of allColumns) {
+      if (c.mode === 'editable') {
+        const num = Number(row[c.header]);
+        if (!Number.isNaN(num)) sum += num;
+      }
+    }
+    return sum;
+  }
+  return row[col.header] ?? '';
+}
+
+function formatSubmissionLabel(status: TimesheetStatus): string {
+  return status === 'Employee Submitted' ? 'Submitted' : status;
+}
+
+function getDraftBadgeClass(status: DraftDeliveryStatus): string {
+  if (status === 'Sent') {
+    return 'border-emerald-200 bg-emerald-50 text-emerald-700';
+  }
+  if (status === 'Failed') {
+    return 'border-red-200 bg-red-50 text-red-700';
+  }
+  return 'border-neutral-200 bg-neutral-100 text-neutral-600';
+}
 
 export const TimesheetsPage: React.FC = () => {
   const {
@@ -46,22 +179,45 @@ export const TimesheetsPage: React.FC = () => {
     generateDraftTimesheetsForMonth,
     saveTimesheetDraft,
     submitTimesheet,
+    generateClientTimesheetDrafts,
+    saveClientTimesheetDraft,
+    submitClientTimesheet,
   } = useHRMS();
 
-  const employeeClientMap = useMemo(
-    () => buildEmployeeClientMap(state.purchaseOrders),
+  const employeeAllocationMap = useMemo(
+    () => buildEmployeeAllocationMap(state.purchaseOrders),
     [state.purchaseOrders],
   );
 
+  const clientLookup = useMemo(() => {
+    const map = new Map<string, Client>();
+    for (const c of state.clients) {
+      if (c.id) map.set(c.id, c);
+      if (c.clientId) map.set(c.clientId, c);
+      if (c.clientName) map.set(c.clientName.toLowerCase(), c);
+    }
+    return map;
+  }, [state.clients]);
+
   const [selectedMonth, setSelectedMonth] = useState('2026-12');
+  const [activeTab, setActiveTab] = useState<FormatTabKey>('ALL');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [expandedEmployeeId, setExpandedEmployeeId] = useState<string | null>(null);
+  const [selectedEmployeeIds, setSelectedEmployeeIds] = useState<Set<string>>(new Set());
+  const [failedDraftByKey, setFailedDraftByKey] = useState<Record<string, string>>({});
 
   const monthTimesheets = useMemo(
     () => state.timesheets.filter((t) => t.month === selectedMonth),
     [state.timesheets, selectedMonth],
   );
 
+  const monthClientSubmissions = useMemo(
+    () => state.clientTimesheetSubmissions.filter((s) => s.month === selectedMonth),
+    [state.clientTimesheetSubmissions, selectedMonth],
+  );
+
   const selectableEmployees = useMemo(() => {
-    const byId = new Map<string, (typeof state.masterEmployees)[number]>();
+    const byId = new Map<string, MasterEmployee>();
     for (const emp of state.masterEmployees) {
       if (emp.employmentStatus === 'Active') {
         byId.set(emp.id, emp);
@@ -76,29 +232,28 @@ export const TimesheetsPage: React.FC = () => {
     return Array.from(byId.values());
   }, [state.masterEmployees, monthTimesheets]);
 
-  const [selectedEmployeeKey, setSelectedEmployeeKey] = useState<string>(() => {
-    const firstTs = state.timesheets.find((t) => t.month === '2026-12');
-    return firstTs?.employeeRecordId ?? state.masterEmployees[0]?.id ?? 'ALL';
-  });
   const [filterOpen, setFilterOpen] = useState(false);
 
   // Applied filter state
   const [appliedClient, setAppliedClient] = useState<string>('All');
+  const [appliedEmployeeName, setAppliedEmployeeName] = useState<string>('');
+  const [appliedEmployeeId, setAppliedEmployeeId] = useState<string>('');
   const [appliedDepartment, setAppliedDepartment] = useState<string>('All');
   const [appliedManager, setAppliedManager] = useState<string>('All');
   const [appliedStatus, setAppliedStatus] = useState<string>('All');
 
-  // Pending filter inputs inside Timesheet Filters panel
+  // Pending filter inputs inside Filters popover
   const [pendingMonth, setPendingMonth] = useState<string>('2026-12');
-  const [pendingEmployee, setPendingEmployee] = useState<string>(selectedEmployeeKey);
   const [pendingClient, setPendingClient] = useState<string>('All');
+  const [pendingEmployeeName, setPendingEmployeeName] = useState<string>('');
+  const [pendingEmployeeId, setPendingEmployeeId] = useState<string>('');
   const [pendingDepartment, setPendingDepartment] = useState<string>('All');
   const [pendingManager, setPendingManager] = useState<string>('All');
   const [pendingStatus, setPendingStatus] = useState<string>('All');
 
   const clientOptions = useMemo(() => {
     const names = state.clients.map((c) => c.clientName).filter(Boolean);
-    return Array.from(new Set([...names, 'Unassigned'])).sort();
+    return Array.from(new Set(names)).sort();
   }, [state.clients]);
 
   const departmentOptions = useMemo(() => {
@@ -122,60 +277,233 @@ export const TimesheetsPage: React.FC = () => {
 
   const activeFilterCount =
     (appliedClient !== 'All' ? 1 : 0) +
+    (appliedEmployeeName.trim() ? 1 : 0) +
+    (appliedEmployeeId.trim() ? 1 : 0) +
     (appliedDepartment !== 'All' ? 1 : 0) +
     (appliedManager !== 'All' ? 1 : 0) +
     (appliedStatus !== 'All' ? 1 : 0);
 
-  const filteredEmployees = useMemo(() => {
+  const getEmployeeRowMeta = (emp: MasterEmployee) => {
+    const alloc = resolveEmployeeAllocation(emp, employeeAllocationMap);
+    const client = alloc
+      ? clientLookup.get(alloc.clientId) ?? clientLookup.get(alloc.clientName.toLowerCase())
+      : undefined;
+
+    const template: ClientTimesheetTemplate | null = alloc
+      ? state.clientTemplates.find(
+          (t) =>
+            (t.clientId === alloc.clientId ||
+              (client && (t.clientId === client.clientId || t.clientId === client.id))) &&
+            t.month === selectedMonth &&
+            t.isActive,
+        ) ??
+        state.clientTemplates.find(
+          (t) =>
+            (t.clientId === alloc.clientId ||
+              (client && (t.clientId === client.clientId || t.clientId === client.id))) &&
+            t.isActive,
+        ) ??
+        null
+      : null;
+
+    const rawFormat = client?.timesheetFormat;
+    const formatCategory: 'Normal' | 'Client' | 'Both' =
+      rawFormat === 'Normal format and client format'
+        ? 'Both'
+        : rawFormat === 'Client format' || Boolean(template)
+          ? 'Client'
+          : 'Normal';
+
+    const formatLabel =
+      formatCategory === 'Client'
+        ? 'Client Format'
+        : formatCategory === 'Both'
+          ? 'Both'
+          : 'Normal Format';
+
+    const normalTs = monthTimesheets.find((t) => t.employeeRecordId === emp.id) ?? null;
+
+    const clientSub = alloc
+      ? monthClientSubmissions.find(
+          (s) =>
+            s.employeeRecordId === emp.id &&
+            (s.clientId === alloc.clientId ||
+              (client && (s.clientId === client.clientId || s.clientId === client.id))),
+        ) ?? null
+      : null;
+
+    const normalFailedReason = failedDraftByKey[`${emp.id}:${selectedMonth}:normal`];
+    const clientFailedReason = failedDraftByKey[`${emp.id}:${selectedMonth}:client`];
+
+    const normalDraftStatus: DraftDeliveryStatus = normalTs
+      ? 'Sent'
+      : normalFailedReason
+        ? 'Failed'
+        : 'Not Sent';
+
+    const clientDraftStatus: DraftDeliveryStatus = clientSub
+      ? 'Sent'
+      : clientFailedReason
+        ? 'Failed'
+        : 'Not Sent';
+
+    let overallDraftStatus: DraftDeliveryStatus = 'Not Sent';
+    if (formatCategory === 'Normal') {
+      overallDraftStatus = normalDraftStatus;
+    } else if (formatCategory === 'Client') {
+      overallDraftStatus = clientDraftStatus;
+    } else {
+      if (normalDraftStatus === 'Failed' || clientDraftStatus === 'Failed') {
+        overallDraftStatus = 'Failed';
+      } else if (normalDraftStatus === 'Sent' && clientDraftStatus === 'Sent') {
+        overallDraftStatus = 'Sent';
+      } else if (normalDraftStatus === 'Sent' || clientDraftStatus === 'Sent') {
+        overallDraftStatus = 'Sent';
+      } else {
+        overallDraftStatus = 'Not Sent';
+      }
+    }
+
+    const primarySubmissionStatus: TimesheetStatus | null =
+      formatCategory === 'Client'
+        ? clientSub?.status ?? null
+        : formatCategory === 'Normal'
+          ? normalTs?.status ?? null
+          : normalTs?.status ?? clientSub?.status ?? null;
+
+    return {
+      alloc,
+      client,
+      formatCategory,
+      formatLabel,
+      normalTs,
+      clientSub,
+      template,
+      normalDraftStatus,
+      clientDraftStatus,
+      overallDraftStatus,
+      primarySubmissionStatus,
+      normalFailedReason,
+      clientFailedReason,
+    };
+  };
+
+  // Base-filtered list (before tab filter) so tab counts stay accurate
+  const baseFilteredEmployees = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const nameQuery = appliedEmployeeName.trim().toLowerCase();
+    const idQuery = appliedEmployeeId.trim().toLowerCase();
+
     return selectableEmployees.filter((emp) => {
-      if (selectedEmployeeKey !== 'ALL' && emp.id !== selectedEmployeeKey) return false;
-      const empClient = employeeClientMap.get(emp.id) || employeeClientMap.get(emp.employeeId) || 'Unassigned';
-      if (appliedClient !== 'All' && empClient !== appliedClient) return false;
+      const alloc = resolveEmployeeAllocation(emp, employeeAllocationMap);
+      const fullName = getFullName(emp);
+
+      if (q) {
+        const matchesSearch =
+          emp.employeeId.toLowerCase().includes(q) ||
+          fullName.toLowerCase().includes(q) ||
+          (alloc?.clientName.toLowerCase().includes(q) ?? false);
+        if (!matchesSearch) return false;
+      }
+
+      if (appliedClient !== 'All') {
+        if (!alloc || alloc.clientName !== appliedClient) return false;
+      }
+      if (nameQuery && !fullName.toLowerCase().includes(nameQuery)) {
+        return false;
+      }
+      if (idQuery && !emp.employeeId.toLowerCase().includes(idQuery)) {
+        return false;
+      }
       if (appliedDepartment !== 'All' && emp.department !== appliedDepartment) return false;
       if (appliedManager !== 'All' && emp.reportingManager !== appliedManager) return false;
+
       if (appliedStatus !== 'All') {
-        const ts = monthTimesheets.find((t) => t.employeeRecordId === emp.id);
-        const tsStatus = ts ? ts.status : 'Not Sent';
-        if (tsStatus !== appliedStatus) return false;
+        const meta = getEmployeeRowMeta(emp);
+        const statuses: TimesheetStatus[] = [];
+        if (meta.normalTs) statuses.push(meta.normalTs.status);
+        if (meta.clientSub) statuses.push(meta.clientSub.status);
+        if (statuses.length === 0) return false;
+
+        const targetStatus =
+          appliedStatus === 'Submitted' ? 'Employee Submitted' : appliedStatus;
+        if (!statuses.includes(targetStatus as TimesheetStatus)) return false;
       }
+
       return true;
     });
   }, [
     selectableEmployees,
-    selectedEmployeeKey,
-    employeeClientMap,
+    employeeAllocationMap,
+    searchQuery,
     appliedClient,
+    appliedEmployeeName,
+    appliedEmployeeId,
     appliedDepartment,
     appliedManager,
     appliedStatus,
     monthTimesheets,
+    monthClientSubmissions,
+    clientLookup,
+    selectedMonth,
+    state.clientTemplates,
+    failedDraftByKey,
+  ]);
+
+  const tabCounts = useMemo(() => {
+    let normal = 0;
+    let client = 0;
+    let both = 0;
+    for (const emp of baseFilteredEmployees) {
+      const { formatCategory } = getEmployeeRowMeta(emp);
+      if (formatCategory === 'Normal') normal += 1;
+      else if (formatCategory === 'Client') client += 1;
+      else both += 1;
+    }
+    return {
+      ALL: baseFilteredEmployees.length,
+      Normal: normal,
+      Client: client,
+      Both: both,
+    };
+  }, [baseFilteredEmployees, clientLookup, employeeAllocationMap]);
+
+  const filteredEmployees = useMemo(() => {
+    const list =
+      activeTab === 'ALL'
+        ? baseFilteredEmployees
+        : baseFilteredEmployees.filter(
+            (emp) => getEmployeeRowMeta(emp).formatCategory === activeTab,
+          );
+
+    return [...list].sort((a, b) => {
+      const statusA = getEmployeeRowMeta(a).primarySubmissionStatus ?? '';
+      const statusB = getEmployeeRowMeta(b).primarySubmissionStatus ?? '';
+      const orderA = SUBMISSION_STATUS_ORDER[statusA] ?? 99;
+      const orderB = SUBMISSION_STATUS_ORDER[statusB] ?? 99;
+      if (orderA !== orderB) return orderA - orderB;
+      return a.employeeId.localeCompare(b.employeeId);
+    });
+  }, [
+    baseFilteredEmployees,
+    activeTab,
+    clientLookup,
+    employeeAllocationMap,
+    monthTimesheets,
+    monthClientSubmissions,
   ]);
 
   const filteredMonthTimesheets = useMemo(() => {
-    return monthTimesheets.filter((ts) => {
-      if (selectedEmployeeKey !== 'ALL' && ts.employeeRecordId !== selectedEmployeeKey) return false;
-      const tsClient = resolveTimesheetClient(ts, employeeClientMap);
-      if (appliedClient !== 'All' && tsClient !== appliedClient) return false;
-      if (appliedDepartment !== 'All' && ts.department !== appliedDepartment) return false;
-      if (appliedManager !== 'All' && ts.reportingManager !== appliedManager) return false;
-      if (appliedStatus !== 'All' && ts.status !== appliedStatus) return false;
-      return true;
-    });
-  }, [
-    monthTimesheets,
-    selectedEmployeeKey,
-    employeeClientMap,
-    appliedClient,
-    appliedDepartment,
-    appliedManager,
-    appliedStatus,
-  ]);
+    const allowedIds = new Set(filteredEmployees.map((e) => e.id));
+    return monthTimesheets.filter((ts) => allowedIds.has(ts.employeeRecordId));
+  }, [monthTimesheets, filteredEmployees]);
 
   const handleToggleFilter = () => {
     if (!filterOpen) {
       setPendingMonth(selectedMonth);
-      setPendingEmployee(selectedEmployeeKey);
       setPendingClient(appliedClient);
+      setPendingEmployeeName(appliedEmployeeName);
+      setPendingEmployeeId(appliedEmployeeId);
       setPendingDepartment(appliedDepartment);
       setPendingManager(appliedManager);
       setPendingStatus(appliedStatus);
@@ -185,8 +513,9 @@ export const TimesheetsPage: React.FC = () => {
 
   const handleApplyFilters = () => {
     setSelectedMonth(pendingMonth);
-    setSelectedEmployeeKey(pendingEmployee);
     setAppliedClient(pendingClient);
+    setAppliedEmployeeName(pendingEmployeeName);
+    setAppliedEmployeeId(pendingEmployeeId);
     setAppliedDepartment(pendingDepartment);
     setAppliedManager(pendingManager);
     setAppliedStatus(pendingStatus);
@@ -194,154 +523,902 @@ export const TimesheetsPage: React.FC = () => {
   };
 
   const handleClearFilters = () => {
-    setPendingEmployee('ALL');
     setPendingClient('All');
+    setPendingEmployeeName('');
+    setPendingEmployeeId('');
     setPendingDepartment('All');
     setPendingManager('All');
     setPendingStatus('All');
-    setSelectedEmployeeKey('ALL');
     setAppliedClient('All');
+    setAppliedEmployeeName('');
+    setAppliedEmployeeId('');
     setAppliedDepartment('All');
     setAppliedManager('All');
     setAppliedStatus('All');
     setFilterOpen(false);
   };
-  const [bulkConfirmOpen, setBulkConfirmOpen] = useState(false);
+
+  // Draft sending confirmation & results modal state
+  const [sendTargetIds, setSendTargetIds] = useState<string[] | null>(null);
+  const [resendExisting, setResendExisting] = useState(false);
+  const [deliveryResults, setDeliveryResults] = useState<DeliveryResultItem[] | null>(null);
+
+  // Normal format draft editor state for the expanded employee
   const [draftEntries, setDraftEntries] = useState<Record<string, TimesheetEntryCode | ''>>({});
   const [highlightMissing, setHighlightMissing] = useState(false);
 
-  const activeEmployeeTimesheet = useMemo(() => {
-    if (selectedEmployeeKey === 'ALL') return null;
-    return monthTimesheets.find((t) => t.employeeRecordId === selectedEmployeeKey) ?? null;
-  }, [monthTimesheets, selectedEmployeeKey]);
+  // Client format draft editor state for the expanded employee
+  const [clientDraftRows, setClientDraftRows] = useState<Record<string, string | number>[]>([]);
 
-  const selectedMasterEmployee = useMemo(() => {
-    if (selectedEmployeeKey === 'ALL') return null;
-    return state.masterEmployees.find((e) => e.id === selectedEmployeeKey) ?? null;
-  }, [state.masterEmployees, selectedEmployeeKey]);
+  const expandedEmployee = useMemo(
+    () => filteredEmployees.find((e) => e.id === expandedEmployeeId) ?? null,
+    [filteredEmployees, expandedEmployeeId],
+  );
 
-  const isEmployeeEditable =
-    activeEmployeeTimesheet !== null &&
-    (activeEmployeeTimesheet.status === 'Draft' ||
-      activeEmployeeTimesheet.status === 'Returned to Employee');
+  const expandedMeta = useMemo(
+    () => (expandedEmployee ? getEmployeeRowMeta(expandedEmployee) : null),
+    [
+      expandedEmployee,
+      monthTimesheets,
+      monthClientSubmissions,
+      clientLookup,
+      selectedMonth,
+      state.clientTemplates,
+      failedDraftByKey,
+    ],
+  );
 
   useEffect(() => {
-    if (activeEmployeeTimesheet) {
-      setDraftEntries({ ...activeEmployeeTimesheet.entries });
+    if (expandedMeta?.normalTs) {
+      setDraftEntries({ ...expandedMeta.normalTs.entries });
+      setHighlightMissing(false);
     } else {
       setDraftEntries({});
+      setHighlightMissing(false);
     }
-    setHighlightMissing(false);
-  }, [selectedMonth, selectedEmployeeKey, activeEmployeeTimesheet?.id]);
+  }, [expandedMeta?.normalTs?.id, expandedMeta?.normalTs?.updatedAt]);
 
-  const handleSelectEmployeeTimesheet = (employeeKey: string) => {
-    setSelectedEmployeeKey(employeeKey);
-    if (employeeKey === 'ALL') {
-      setDraftEntries({});
+  useEffect(() => {
+    if (expandedMeta?.clientSub) {
+      setClientDraftRows(expandedMeta.clientSub.rows.map((r) => ({ ...r })));
     } else {
-      const found = monthTimesheets.find((t) => t.employeeRecordId === employeeKey);
-      setDraftEntries(found ? { ...found.entries } : {});
+      setClientDraftRows([]);
     }
-    setHighlightMissing(false);
+  }, [expandedMeta?.clientSub?.id, expandedMeta?.clientSub?.submittedAt]);
+
+  const monthDates = useMemo(() => getMonthWorkingDates(selectedMonth), [selectedMonth]);
+
+  const isNormalEditable =
+    expandedMeta?.normalTs?.status === 'Draft' ||
+    expandedMeta?.normalTs?.status === 'Returned to Employee';
+
+  const isClientEditable =
+    expandedMeta?.clientSub?.status === 'Draft' ||
+    expandedMeta?.clientSub?.status === 'Returned to Employee';
+
+  const normalSummary = useMemo(() => {
+    if (!expandedMeta?.normalTs) return null;
+    return summarizeTimesheetEntries(draftEntries, expandedMeta.normalTs.month);
+  }, [expandedMeta?.normalTs, draftEntries]);
+
+  const allVisibleSelected =
+    filteredEmployees.length > 0 &&
+    filteredEmployees.every((emp) => selectedEmployeeIds.has(emp.id));
+
+  const handleToggleSelectAll = () => {
+    if (allVisibleSelected) {
+      setSelectedEmployeeIds((prev) => {
+        const next = new Set(prev);
+        for (const emp of filteredEmployees) next.delete(emp.id);
+        return next;
+      });
+    } else {
+      setSelectedEmployeeIds((prev) => {
+        const next = new Set(prev);
+        for (const emp of filteredEmployees) next.add(emp.id);
+        return next;
+      });
+    }
   };
 
-  const handleGenerateAndSendClick = () => {
-    if (selectedEmployeeKey === 'ALL') {
-      setBulkConfirmOpen(true);
+  const handleToggleSelectOne = (empId: string) => {
+    setSelectedEmployeeIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(empId)) next.delete(empId);
+      else next.add(empId);
+      return next;
+    });
+  };
+
+  const handleToggleRow = (empId: string) => {
+    setExpandedEmployeeId((prev) => (prev === empId ? null : empId));
+  };
+
+  const handleOpenBulkSend = () => {
+    const visibleSelected = filteredEmployees
+      .filter((e) => selectedEmployeeIds.has(e.id))
+      .map((e) => e.id);
+    if (visibleSelected.length === 0) {
+      pushToast(
+        'error',
+        'Select at least one employee',
+        'Use the row checkboxes to select employees before clicking Generate & Send Drafts.',
+      );
       return;
     }
-    generateDraftTimesheetsForMonth(selectedMonth, selectedEmployeeKey);
+    setResendExisting(false);
+    setSendTargetIds(visibleSelected);
   };
 
-  const employeeSummary = useMemo(() => {
-    if (!activeEmployeeTimesheet) return null;
-    const entriesToSummarize = isEmployeeEditable
-      ? draftEntries
-      : (activeEmployeeTimesheet.employeeEntries ?? activeEmployeeTimesheet.entries);
-    return summarizeTimesheetEntries(entriesToSummarize, activeEmployeeTimesheet.month);
-  }, [activeEmployeeTimesheet, isEmployeeEditable, draftEntries]);
+  // Row 3-dots action menu, Employee Profile & Set Reminder modal state
+  const [openActionMenuEmpId, setOpenActionMenuEmpId] = useState<string | null>(null);
+  const [profileEmployee, setProfileEmployee] = useState<MasterEmployee | null>(null);
+  const [reminderTarget, setReminderTarget] = useState<MasterEmployee | null>(null);
+  const [reminderDueDate, setReminderDueDate] = useState<string>('');
+  const [reminderMessage, setReminderMessage] = useState<string>('');
+  const [remindersByKey, setRemindersByKey] = useState<Record<string, TimesheetReminder>>(() => {
+    try {
+      const raw = localStorage.getItem(REMINDERS_STORAGE_KEY);
+      return raw ? (JSON.parse(raw) as Record<string, TimesheetReminder>) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  const handleOpenSingleSend = (empId: string, forceResend = false) => {
+    setResendExisting(forceResend);
+    setSendTargetIds([empId]);
+  };
+
+  const handleOpenReminder = (emp: MasterEmployee) => {
+    const key = `${emp.id}:${selectedMonth}`;
+    const existing = remindersByKey[key];
+    const fullName = getFullName(emp);
+    setReminderTarget(emp);
+    setReminderDueDate(existing?.dueDate || `${selectedMonth}-28`);
+    setReminderMessage(
+      existing?.message ||
+        `Hi ${fullName}, please fill in your ${formatMonthLabel(
+          selectedMonth,
+        )} timesheet details and submit it at the earliest.`,
+    );
+  };
+
+  const handleSaveReminder = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!reminderTarget) return;
+    const fullName = getFullName(reminderTarget);
+    const key = `${reminderTarget.id}:${selectedMonth}`;
+    const next: Record<string, TimesheetReminder> = {
+      ...remindersByKey,
+      [key]: {
+        employeeRecordId: reminderTarget.id,
+        employeeId: reminderTarget.employeeId,
+        employeeName: fullName,
+        month: selectedMonth,
+        dueDate: reminderDueDate,
+        message: reminderMessage.trim(),
+        createdAt: new Date().toISOString(),
+      },
+    };
+    setRemindersByKey(next);
+    try {
+      localStorage.setItem(REMINDERS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage quota errors
+    }
+    pushToast(
+      'success',
+      `Reminder set for ${fullName}`,
+      `Reminder scheduled (${reminderDueDate}) to complete ${formatMonthLabel(selectedMonth)} timesheet.`,
+    );
+    setReminderTarget(null);
+  };
+
+  const sendDraftSummary = useMemo(() => {
+    if (!sendTargetIds) return { employeesCount: 0, totalDrafts: 0, existingCount: 0 };
+    let totalDrafts = 0;
+    let existingCount = 0;
+    for (const id of sendTargetIds) {
+      const emp = selectableEmployees.find((e) => e.id === id);
+      if (!emp) continue;
+      const meta = getEmployeeRowMeta(emp);
+      if (meta.formatCategory === 'Normal') {
+        totalDrafts += 1;
+        if (meta.normalTs) existingCount += 1;
+      } else if (meta.formatCategory === 'Client') {
+        totalDrafts += 1;
+        if (meta.clientSub) existingCount += 1;
+      } else {
+        totalDrafts += 2;
+        if (meta.normalTs) existingCount += 1;
+        if (meta.clientSub) existingCount += 1;
+      }
+    }
+    return {
+      employeesCount: sendTargetIds.length,
+      totalDrafts,
+      existingCount,
+    };
+  }, [sendTargetIds, selectableEmployees, monthTimesheets, monthClientSubmissions, clientLookup]);
+
+  const handleConfirmSendDrafts = () => {
+    if (!sendTargetIds) return;
+    const results: DeliveryResultItem[] = [];
+    const nextFailed: Record<string, string> = { ...failedDraftByKey };
+
+    for (const empId of sendTargetIds) {
+      const emp = selectableEmployees.find((e) => e.id === empId);
+      if (!emp) continue;
+      const fullName = getFullName(emp);
+      const meta = getEmployeeRowMeta(emp);
+
+      const sendNormal = () => {
+        const failKey = `${emp.id}:${selectedMonth}:normal`;
+        if (meta.normalTs && !resendExisting) {
+          results.push({
+            employeeRecordId: emp.id,
+            employeeId: emp.employeeId,
+            employeeName: fullName,
+            formatLabel: 'Normal Format',
+            outcome: 'Skipped',
+            message: `Already sent for ${formatMonthLabel(selectedMonth)}.`,
+          });
+          return;
+        }
+        if (meta.normalTs && resendExisting) {
+          delete nextFailed[failKey];
+          results.push({
+            employeeRecordId: emp.id,
+            employeeId: emp.employeeId,
+            employeeName: fullName,
+            formatLabel: 'Normal Format',
+            outcome: 'Sent',
+            message: `Re-sent Normal Format draft to ${fullName}'s portal.`,
+          });
+          return;
+        }
+        const res = generateDraftTimesheetsForMonth(selectedMonth, emp.id);
+        if (res.createdCount > 0) {
+          delete nextFailed[failKey];
+          results.push({
+            employeeRecordId: emp.id,
+            employeeId: emp.employeeId,
+            employeeName: fullName,
+            formatLabel: 'Normal Format',
+            outcome: 'Sent',
+            message: `Sent Normal Format draft to ${fullName}.`,
+          });
+        } else {
+          const reason = 'Unable to generate Normal Format draft.';
+          nextFailed[failKey] = reason;
+          results.push({
+            employeeRecordId: emp.id,
+            employeeId: emp.employeeId,
+            employeeName: fullName,
+            formatLabel: 'Normal Format',
+            outcome: 'Failed',
+            message: reason,
+          });
+        }
+      };
+
+      const sendClient = () => {
+        const failKey = `${emp.id}:${selectedMonth}:client`;
+        if (!meta.alloc) {
+          const reason = 'Employee is not allocated to any client PO.';
+          nextFailed[failKey] = reason;
+          results.push({
+            employeeRecordId: emp.id,
+            employeeId: emp.employeeId,
+            employeeName: fullName,
+            formatLabel: 'Client Format',
+            outcome: 'Failed',
+            message: reason,
+          });
+          return;
+        }
+        if (!meta.template) {
+          const reason = `No Excel template uploaded for ${meta.alloc.clientName}.`;
+          nextFailed[failKey] = reason;
+          results.push({
+            employeeRecordId: emp.id,
+            employeeId: emp.employeeId,
+            employeeName: fullName,
+            formatLabel: 'Client Format',
+            outcome: 'Failed',
+            message: reason,
+          });
+          return;
+        }
+        if (meta.clientSub && !resendExisting) {
+          results.push({
+            employeeRecordId: emp.id,
+            employeeId: emp.employeeId,
+            employeeName: fullName,
+            formatLabel: 'Client Format',
+            outcome: 'Skipped',
+            message: `Already sent (${meta.alloc.clientName}) for ${formatMonthLabel(selectedMonth)}.`,
+          });
+          return;
+        }
+        if (meta.clientSub && resendExisting) {
+          delete nextFailed[failKey];
+          results.push({
+            employeeRecordId: emp.id,
+            employeeId: emp.employeeId,
+            employeeName: fullName,
+            formatLabel: 'Client Format',
+            outcome: 'Sent',
+            message: `Re-sent ${meta.alloc.clientName} Excel draft to ${fullName}'s portal.`,
+          });
+          return;
+        }
+        const targetClientId = meta.client?.clientId ?? meta.alloc.clientId;
+        const res = generateClientTimesheetDrafts(targetClientId, selectedMonth, emp.id);
+        if (res.createdCount > 0) {
+          delete nextFailed[failKey];
+          results.push({
+            employeeRecordId: emp.id,
+            employeeId: emp.employeeId,
+            employeeName: fullName,
+            formatLabel: 'Client Format',
+            outcome: 'Sent',
+            message: `Sent ${meta.alloc.clientName} Excel draft to ${fullName}.`,
+          });
+        } else {
+          const reason = `Failed to deliver ${meta.alloc.clientName} template draft.`;
+          nextFailed[failKey] = reason;
+          results.push({
+            employeeRecordId: emp.id,
+            employeeId: emp.employeeId,
+            employeeName: fullName,
+            formatLabel: 'Client Format',
+            outcome: 'Failed',
+            message: reason,
+          });
+        }
+      };
+
+      if (meta.formatCategory === 'Normal') {
+        sendNormal();
+      } else if (meta.formatCategory === 'Client') {
+        sendClient();
+      } else {
+        sendNormal();
+        sendClient();
+      }
+    }
+
+    setFailedDraftByKey(nextFailed);
+    setSendTargetIds(null);
+    setDeliveryResults(results);
+    setSelectedEmployeeIds(new Set());
+  };
 
   const handleFillRemaining8Hrs = () => {
-    if (!activeEmployeeTimesheet || !isEmployeeEditable) return;
-    const next = { ...draftEntries };
-    for (const key of getMandatoryWorkingDates(activeEmployeeTimesheet.month)) {
-      if (!next[key]) next[key] = '8hrs';
-    }
-    setDraftEntries(next);
+    if (!expandedMeta?.normalTs || !isNormalEditable) return;
+    setDraftEntries((prev) => {
+      const next = { ...prev };
+      for (const dateKey of monthDates) {
+        if (!next[dateKey]) {
+          next[dateKey] = '8hrs';
+        }
+      }
+      return next;
+    });
     setHighlightMissing(false);
   };
 
   const handleClearAllEntries = () => {
-    if (!activeEmployeeTimesheet || !isEmployeeEditable) return;
-    const cleared: Record<string, TimesheetEntryCode | ''> = {};
-    for (const key of getMonthWorkingDates(activeEmployeeTimesheet.month)) {
-      cleared[key] = '';
-    }
-    setDraftEntries(cleared);
+    if (!expandedMeta?.normalTs || !isNormalEditable) return;
+    setDraftEntries((prev) => {
+      const next = { ...prev };
+      for (const dateKey of monthDates) {
+        next[dateKey] = '';
+      }
+      return next;
+    });
     setHighlightMissing(false);
   };
 
-  const handleSaveDraft = () => {
-    if (!activeEmployeeTimesheet || !isEmployeeEditable) return;
-    saveTimesheetDraft(activeEmployeeTimesheet.id, draftEntries);
+  const handleEntryChange = (dateKey: string, value: TimesheetEntryCode | '') => {
+    setDraftEntries((prev) => ({
+      ...prev,
+      [dateKey]: value,
+    }));
   };
 
-  const handleSubmitTimesheet = () => {
-    if (!activeEmployeeTimesheet || !isEmployeeEditable) return;
-    const res = submitTimesheet(activeEmployeeTimesheet.id, draftEntries);
-    if (!res.success) {
+  const handleSaveNormalDraft = () => {
+    if (!expandedMeta?.normalTs) return;
+    saveTimesheetDraft(expandedMeta.normalTs.id, draftEntries);
+  };
+
+  const handleSubmitNormalTimesheet = () => {
+    if (!expandedMeta?.normalTs) return;
+    const result = submitTimesheet(expandedMeta.normalTs.id, draftEntries);
+    if (!result.success) {
       setHighlightMissing(true);
     } else {
       setHighlightMissing(false);
     }
   };
 
-  const handleExportExcel = () => {
-    const records = filteredMonthTimesheets;
-    if (records.length === 0) {
-      pushToast('info', 'No timesheet records match the current filters.');
-      return;
-    }
-    const suffix =
-      selectedEmployeeKey === 'ALL'
-        ? 'Filtered'
-        : records[0].employeeId;
-    const filename = `Timesheets_${selectedMonth}_${suffix}.xlsx`;
-    exportTimesheetsToXlsx(records, {
-      mode: 'timesheets',
-      clientMap: employeeClientMap,
-      filename,
-    });
-    pushToast(
-      'success',
-      'Excel exported successfully',
-      `Downloaded ${filename} (${records.length} record${records.length === 1 ? '' : 's'})`,
+  const handleUpdateClientCell = (rowIdx: number, header: string, value: string) => {
+    setClientDraftRows((prev) =>
+      prev.map((row, idx) => (idx === rowIdx ? { ...row, [header]: value } : row)),
     );
   };
+
+  const handleSaveClientDraft = () => {
+    if (!expandedMeta?.clientSub) return;
+    saveClientTimesheetDraft(expandedMeta.clientSub.id, clientDraftRows);
+  };
+
+  const handleSubmitClientTimesheet = () => {
+    if (!expandedMeta?.clientSub) return;
+    submitClientTimesheet(expandedMeta.clientSub.id, clientDraftRows);
+  };
+
+  const handleExportExcel = () => {
+    const recordsToExport = filteredMonthTimesheets.map((ts) =>
+      expandedMeta?.normalTs && ts.id === expandedMeta.normalTs.id
+        ? { ...ts, entries: draftEntries }
+        : ts,
+    );
+
+    if (recordsToExport.length === 0) {
+      pushToast('error', 'No timesheet records match the current selection/filters to export.');
+      return;
+    }
+
+    const clientMap = new Map<string, string>();
+    for (const ts of recordsToExport) {
+      clientMap.set(ts.employeeRecordId, resolveTimesheetClient(ts, employeeAllocationMap));
+    }
+
+    const scopeSuffix =
+      appliedClient !== 'All'
+        ? appliedClient.replace(/\s+/g, '_')
+        : activeTab !== 'ALL'
+          ? `${activeTab}_Format`
+          : 'All_Employees';
+    const fileName = `Timesheets_${selectedMonth}_${scopeSuffix}.xlsx`;
+
+    exportTimesheetsToXlsx(recordsToExport, {
+      mode: 'timesheets',
+      clientMap,
+      filename: fileName,
+    });
+    pushToast('success', `Exported ${recordsToExport.length} timesheet(s) to ${fileName}.`);
+  };
+
+  const renderNormalSection = (
+    emp: MasterEmployee,
+    normalTs: TimesheetRecord | null,
+    sectionTitle?: string,
+  ) => {
+    const fullName = getFullName(emp);
+
+    if (!normalTs) {
+      return (
+        <div className="rounded-md border border-neutral-200 bg-white p-5 text-center space-y-2.5">
+          {sectionTitle && (
+            <div className="text-left text-xs font-semibold text-neutral-900 border-b border-neutral-100 pb-2">
+              {sectionTitle}
+            </div>
+          )}
+          <p className="text-xs font-medium text-neutral-800">
+            No Normal Format draft timesheet sent to {fullName} for{' '}
+            {formatMonthLabel(selectedMonth)}.
+          </p>
+          <button
+            type="button"
+            onClick={() => generateDraftTimesheetsForMonth(selectedMonth, emp.id)}
+            className="inline-flex items-center gap-1.5 rounded bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
+          >
+            <Send className="w-3.5 h-3.5" />
+            Generate &amp; Send Normal Draft
+          </button>
+        </div>
+      );
+    }
+
+    return (
+      <div className="space-y-3">
+        {normalTs.status === 'Returned to Employee' && normalTs.financeRemarks && (
+          <div className="flex items-start gap-2 rounded border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+            <div>
+              <span className="font-semibold">Returned by Finance: </span>
+              {normalTs.financeRemarks}
+            </div>
+          </div>
+        )}
+
+        {normalSummary && (
+          <div className="rounded-md border border-neutral-200 bg-white p-4 space-y-3">
+            {sectionTitle && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-100 pb-2">
+                <span className="text-xs font-semibold text-neutral-900">{sectionTitle}</span>
+                <div className="flex items-center gap-2">
+                  <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700">
+                    Draft: Sent
+                  </span>
+                  <span
+                    className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${getTimesheetStatusBadgeClass(
+                      normalTs.status,
+                    )}`}
+                  >
+                    {formatSubmissionLabel(normalTs.status)}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-3 text-xs">
+                <span className="font-semibold text-neutral-800">
+                  Working Days: {normalSummary.filled}/{normalSummary.totalWorkingDays}
+                </span>
+                <span className="text-neutral-300">|</span>
+                {TIMESHEET_ENTRY_OPTIONS.map((opt) => (
+                  <span key={opt.code} className="text-[11px] text-neutral-600">
+                    <strong className="text-neutral-900">{opt.code}</strong>:{' '}
+                    {opt.label.split(' – ')[1]}
+                  </span>
+                ))}
+              </div>
+
+              {isNormalEditable && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleFillRemaining8Hrs}
+                    className="rounded border border-neutral-300 bg-white px-2.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50"
+                  >
+                    Fill Remaining with 8hrs
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleClearAllEntries}
+                    className="rounded border border-neutral-300 bg-white px-2.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50"
+                  >
+                    Clear All Entries
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSaveNormalDraft}
+                    className="rounded border border-neutral-300 bg-white px-3 py-1.5 text-xs font-medium text-neutral-800 hover:bg-neutral-50"
+                  >
+                    Save Draft
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSubmitNormalTimesheet}
+                    className="rounded bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
+                  >
+                    Submit Timesheet
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <TimesheetCalendarGrid
+              month={normalTs.month}
+              entries={draftEntries}
+              editable={isNormalEditable}
+              highlightMissing={highlightMissing}
+              displayMode={
+                normalTs.status === 'Manager Approval' ||
+                normalTs.status === 'Client Approval' ||
+                normalTs.status === 'Approved' ||
+                normalTs.status === 'Rejected'
+                  ? 'approval'
+                  : 'employee'
+              }
+              onChangeEntry={handleEntryChange}
+            />
+
+            <div className="flex flex-wrap items-center gap-4 border-t border-neutral-100 pt-2.5 text-xs text-neutral-600">
+              <span>
+                8hrs: <strong className="text-neutral-900">{normalSummary.hours8}d</strong>
+              </span>
+              <span>
+                SL: <strong className="text-neutral-900">{normalSummary.sl}d</strong>
+              </span>
+              <span>
+                AL: <strong className="text-neutral-900">{normalSummary.al}d</strong>
+              </span>
+              <span>
+                ONL: <strong className="text-neutral-900">{normalSummary.onl}d</strong>
+              </span>
+            </div>
+          </div>
+        )}
+
+        <div className="rounded-md border border-neutral-200 bg-white p-4">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-neutral-800 mb-2.5">
+            <History className="w-3.5 h-3.5 text-neutral-500" />
+            Timesheet Audit History
+          </div>
+          <div className="space-y-1.5">
+            {[...normalTs.auditHistory].reverse().map((item) => (
+              <div
+                key={item.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded border border-neutral-100 bg-neutral-50 px-3 py-1.5 text-xs"
+              >
+                <div>
+                  <span className="font-semibold text-neutral-900">{item.action}</span>
+                  {item.dateKey && (
+                    <span className="ml-1.5 text-neutral-700">
+                      ({item.dateKey}: {item.oldValue} → {item.newValue})
+                    </span>
+                  )}
+                  <span className="ml-1.5 text-neutral-500">by {item.modifiedBy}</span>
+                  {item.reason && (
+                    <span className="ml-1.5 text-neutral-600">— {item.reason}</span>
+                  )}
+                </div>
+                <span className="text-[11px] text-neutral-400">
+                  {formatDateTime(item.modifiedAt)}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const renderClientFormatSection = (
+    emp: MasterEmployee,
+    alloc: EmployeeClientAllocation | null,
+    client: Client | undefined,
+    template: ClientTimesheetTemplate | null,
+    clientSub: ClientTimesheetSubmission | null,
+    sectionTitle?: string,
+  ) => {
+    if (!alloc) {
+      return (
+        <div className="rounded-md border border-neutral-200 bg-white p-6 text-center text-xs text-neutral-600">
+          {getFullName(emp)} is not allocated to any client PO yet. Assign a client PO to use Client
+          Format timesheets.
+        </div>
+      );
+    }
+
+    if (!template) {
+      return (
+        <div className="rounded-md border border-amber-200 bg-amber-50/70 p-6 text-center space-y-1">
+          {sectionTitle && (
+            <div className="text-left text-xs font-semibold text-amber-900 border-b border-amber-200 pb-2 mb-2">
+              {sectionTitle}
+            </div>
+          )}
+          <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-900">
+            <FileSpreadsheet className="w-4 h-4 text-amber-700" />
+            No Excel Template Uploaded for {alloc.clientName}
+          </div>
+          <p className="text-xs text-amber-800">
+            Upload {alloc.clientName}&apos;s original Excel (.xlsx) template on the Client Timesheet
+            page to render its columns and fields here.
+          </p>
+        </div>
+      );
+    }
+
+    if (!clientSub) {
+      return (
+        <div className="rounded-md border border-neutral-200 bg-white p-6 text-center space-y-2.5">
+          {sectionTitle && (
+            <div className="text-left text-xs font-semibold text-neutral-900 border-b border-neutral-100 pb-2">
+              {sectionTitle}
+            </div>
+          )}
+          <p className="text-xs font-medium text-neutral-800">
+            Client template <strong>{template.templateName}</strong> (v{template.version}) is
+            ready for <strong>{alloc.clientName}</strong>, but no draft has been released to{' '}
+            {getFullName(emp)} for {formatMonthLabel(selectedMonth)}.
+          </p>
+          <button
+            type="button"
+            onClick={() =>
+              generateClientTimesheetDrafts(
+                client?.clientId ?? alloc.clientId,
+                selectedMonth,
+                emp.id,
+              )
+            }
+            className="inline-flex items-center gap-1.5 rounded bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
+          >
+            <Send className="w-3.5 h-3.5" />
+            Release Client Draft
+          </button>
+        </div>
+      );
+    }
+
+    const sheet = template.sheets[0];
+    if (!sheet) {
+      return (
+        <div className="rounded-md border border-neutral-200 bg-white p-6 text-center text-xs text-neutral-500">
+          Template sheet has no columns configured.
+        </div>
+      );
+    }
+
+    return (
+      <div className="rounded-md border border-neutral-200 bg-white p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
+            <span className="font-semibold text-neutral-900">
+              {sectionTitle ? `${sectionTitle} — ` : ''}
+              {alloc.clientName}: {template.templateName} (v{template.version})
+            </span>
+            <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700">
+              Draft: Sent
+            </span>
+            <span
+              className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${getTimesheetStatusBadgeClass(
+                clientSub.status,
+              )}`}
+            >
+              {formatSubmissionLabel(clientSub.status)}
+            </span>
+          </div>
+
+          {isClientEditable && (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleSaveClientDraft}
+                className="rounded border border-neutral-300 bg-white px-3 py-1.5 text-xs font-medium text-neutral-800 hover:bg-neutral-50"
+              >
+                Save Draft
+              </button>
+              <button
+                type="button"
+                onClick={handleSubmitClientTimesheet}
+                className="rounded bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
+              >
+                Submit Timesheet
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div className="overflow-x-auto rounded border border-neutral-200">
+          <table className="w-full border-collapse text-left text-xs">
+            <thead>
+              <tr className="border-b border-neutral-200 bg-neutral-50 text-[11px] font-semibold text-neutral-700">
+                <th className="px-2.5 py-2 border-r border-neutral-200 w-10 text-center">#</th>
+                {sheet.columns.map((col) => (
+                  <th
+                    key={col.id}
+                    className="px-2.5 py-2 border-r border-neutral-200 whitespace-nowrap"
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <span>{col.header}</span>
+                      {col.mode === 'calculated' && (
+                        <span className="rounded bg-purple-50 px-1 py-0.5 text-[9px] font-medium text-purple-700">
+                          Auto
+                        </span>
+                      )}
+                    </div>
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-neutral-200">
+              {clientDraftRows.map((row, rowIdx) => (
+                <tr key={rowIdx} className="hover:bg-neutral-50/70">
+                  <td className="px-2.5 py-1.5 border-r border-neutral-200 text-center text-neutral-400">
+                    {rowIdx + 1}
+                  </td>
+                  {sheet.columns.map((col) => {
+                    const val =
+                      col.mode === 'calculated'
+                        ? computeCalculatedValue(col, row, sheet.columns)
+                        : row[col.header] ?? '';
+
+                    if (!isClientEditable || col.mode !== 'editable') {
+                      return (
+                        <td
+                          key={col.id}
+                          className={`px-2.5 py-1.5 border-r border-neutral-200 whitespace-nowrap ${
+                            col.mode === 'calculated'
+                              ? 'bg-purple-50/30 font-medium text-neutral-800'
+                              : 'text-neutral-700'
+                          }`}
+                        >
+                          {String(val) || '—'}
+                        </td>
+                      );
+                    }
+
+                    if (col.options && col.options.length > 0) {
+                      return (
+                        <td key={col.id} className="p-1 border-r border-neutral-200">
+                          <select
+                            value={String(val)}
+                            onChange={(e) =>
+                              handleUpdateClientCell(rowIdx, col.header, e.target.value)
+                            }
+                            className="w-full min-w-[90px] rounded border border-neutral-300 bg-white px-2 py-1 text-xs text-neutral-900 focus:border-blue-600 focus:outline-none"
+                          >
+                            <option value="">-- Select --</option>
+                            {col.options.map((opt) => (
+                              <option key={opt} value={opt}>
+                                {opt}
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+                      );
+                    }
+
+                    return (
+                      <td key={col.id} className="p-1 border-r border-neutral-200">
+                        <input
+                          type="text"
+                          value={String(val)}
+                          onChange={(e) =>
+                            handleUpdateClientCell(rowIdx, col.header, e.target.value)
+                          }
+                          className="w-full min-w-[90px] rounded border border-neutral-300 bg-white px-2 py-1 text-xs text-neutral-900 focus:border-blue-600 focus:outline-none"
+                        />
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    );
+  };
+
+  const selectedVisibleCount = filteredEmployees.filter((e) =>
+    selectedEmployeeIds.has(e.id),
+  ).length;
 
   return (
     <div className="space-y-4">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-lg font-bold text-neutral-950 tracking-tight">Timesheets</h1>
-          <p className="text-xs text-neutral-500">
-            Monthly calendar timesheet status and draft distribution to employee portals.
+          <h1 className="text-xl font-bold text-neutral-900">Timesheets</h1>
+          <p className="text-xs text-neutral-500 mt-0.5">
+            Employee-wise timesheet listing, client-configured formats, and draft distribution.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1.5 rounded border border-neutral-300 bg-white px-2.5 py-1">
-            <CalendarDays className="w-3.5 h-3.5 text-neutral-500" />
+          {/* Search Input */}
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-neutral-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
-              type="month"
-              value={selectedMonth}
-              onChange={(e) => setSelectedMonth(e.target.value)}
-              aria-label="Select timesheet month"
-              className="text-xs font-medium text-neutral-900 focus:outline-none"
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search ID, name, client..."
+              className="w-48 rounded border border-neutral-300 bg-white pl-8 pr-2.5 py-1.5 text-xs text-neutral-900 focus:border-blue-600 focus:outline-none"
             />
           </div>
 
+          <button
+            type="button"
+            onClick={handleToggleFilter}
+            className="inline-flex items-center gap-1.5 rounded border border-neutral-300 bg-white px-3 py-1.5 text-xs font-medium text-neutral-800 hover:bg-neutral-50"
+          >
+            <Calendar className="w-3.5 h-3.5 text-neutral-500" />
+            <span>{formatMonthLabel(selectedMonth)}</span>
+          </button>
+
+          {/* Filters Dropdown Button */}
           <div className="relative">
             <button
               type="button"
@@ -368,7 +1445,7 @@ export const TimesheetsPage: React.FC = () => {
                   onClick={() => setFilterOpen(false)}
                   aria-hidden="true"
                 />
-                <div className="absolute right-0 top-full mt-2 z-40 w-[520px] max-w-[calc(100vw-2rem)] rounded-lg border border-neutral-200 bg-white p-4 shadow-xl space-y-3">
+                <div className="absolute right-0 top-full mt-2 z-40 w-[540px] max-w-[calc(100vw-2rem)] rounded-lg border border-neutral-200 bg-white p-4 shadow-xl space-y-3">
                   <div className="flex items-center justify-between border-b border-neutral-100 pb-2.5">
                     <span className="text-sm font-semibold text-neutral-900">Filters</span>
                     <button
@@ -382,44 +1459,6 @@ export const TimesheetsPage: React.FC = () => {
                   </div>
 
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div>
-                      <label
-                        htmlFor="filter-month"
-                        className="block text-[11px] font-medium text-neutral-600 mb-1"
-                      >
-                        Month &amp; Year
-                      </label>
-                      <input
-                        id="filter-month"
-                        type="month"
-                        value={pendingMonth}
-                        onChange={(e) => setPendingMonth(e.target.value)}
-                        className="w-full rounded border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-blue-600 focus:outline-none"
-                      />
-                    </div>
-
-                    <div>
-                      <label
-                        htmlFor="filter-employee"
-                        className="block text-[11px] font-medium text-neutral-600 mb-1"
-                      >
-                        Employee
-                      </label>
-                      <select
-                        id="filter-employee"
-                        value={pendingEmployee}
-                        onChange={(e) => setPendingEmployee(e.target.value)}
-                        className="w-full rounded border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-blue-600 focus:outline-none"
-                      >
-                        <option value="ALL">All Employees</option>
-                        {selectableEmployees.map((emp) => (
-                          <option key={emp.id} value={emp.id}>
-                            {getFullName(emp)} ({emp.employeeId})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
                     <div>
                       <label
                         htmlFor="filter-client"
@@ -440,6 +1479,56 @@ export const TimesheetsPage: React.FC = () => {
                           </option>
                         ))}
                       </select>
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="filter-month"
+                        className="block text-[11px] font-medium text-neutral-600 mb-1"
+                      >
+                        Month and Year
+                      </label>
+                      <input
+                        id="filter-month"
+                        type="month"
+                        value={pendingMonth}
+                        onChange={(e) => setPendingMonth(e.target.value)}
+                        className="w-full rounded border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-blue-600 focus:outline-none"
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="filter-employee-id"
+                        className="block text-[11px] font-medium text-neutral-600 mb-1"
+                      >
+                        Employee ID
+                      </label>
+                      <input
+                        id="filter-employee-id"
+                        type="text"
+                        placeholder="e.g. IFS-EMP-1001"
+                        value={pendingEmployeeId}
+                        onChange={(e) => setPendingEmployeeId(e.target.value)}
+                        className="w-full rounded border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-blue-600 focus:outline-none"
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="filter-employee-name"
+                        className="block text-[11px] font-medium text-neutral-600 mb-1"
+                      >
+                        Employee Name
+                      </label>
+                      <input
+                        id="filter-employee-name"
+                        type="text"
+                        placeholder="Search employee name..."
+                        value={pendingEmployeeName}
+                        onChange={(e) => setPendingEmployeeName(e.target.value)}
+                        className="w-full rounded border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-blue-600 focus:outline-none"
+                      />
                     </div>
 
                     <div>
@@ -486,12 +1575,12 @@ export const TimesheetsPage: React.FC = () => {
                       </select>
                     </div>
 
-                    <div>
+                    <div className="sm:col-span-2">
                       <label
                         htmlFor="filter-status"
                         className="block text-[11px] font-medium text-neutral-600 mb-1"
                       >
-                        Timesheet Status
+                        Submission Status
                       </label>
                       <select
                         id="filter-status"
@@ -499,9 +1588,9 @@ export const TimesheetsPage: React.FC = () => {
                         onChange={(e) => setPendingStatus(e.target.value)}
                         className="w-full rounded border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-blue-600 focus:outline-none"
                       >
-                        {TIMESHEET_FILTER_STATUSES.map((st) => (
+                        {SUBMISSION_FILTER_STATUSES.map((st) => (
                           <option key={st} value={st}>
-                            {st === 'All' ? 'All Statuses' : st}
+                            {st === 'All' ? 'All Submission Statuses' : st}
                           </option>
                         ))}
                       </select>
@@ -540,333 +1629,567 @@ export const TimesheetsPage: React.FC = () => {
 
           <button
             type="button"
-            onClick={handleGenerateAndSendClick}
+            onClick={handleOpenBulkSend}
             className="inline-flex items-center gap-1.5 rounded bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
           >
             <Send className="w-3.5 h-3.5" />
             Generate &amp; Send Drafts
+            {selectedVisibleCount > 0 && (
+              <span className="rounded-full bg-blue-500 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                {selectedVisibleCount}
+              </span>
+            )}
           </button>
         </div>
       </div>
 
-      {/* Employee Selector & Metadata Card */}
-      <div className="rounded-md border border-neutral-200 bg-white p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <label
-              htmlFor="employee-timesheet-select"
-              className="text-xs font-semibold text-neutral-700"
+      {/* 4 Format Tabs above Table */}
+      <div className="flex flex-wrap items-center gap-1 border-b border-neutral-200">
+        {(
+          [
+            { key: 'ALL', label: 'All Employees', count: tabCounts.ALL },
+            { key: 'Normal', label: 'Normal Format', count: tabCounts.Normal },
+            { key: 'Client', label: 'Client Format', count: tabCounts.Client },
+            { key: 'Both', label: 'Both', count: tabCounts.Both },
+          ] as { key: FormatTabKey; label: string; count: number }[]
+        ).map((tab) => {
+          const isActive = activeTab === tab.key;
+          return (
+            <button
+              key={tab.key}
+              type="button"
+              onClick={() => setActiveTab(tab.key)}
+              className={`inline-flex items-center gap-2 border-b-2 px-4 py-2 text-xs font-medium transition-colors ${
+                isActive
+                  ? 'border-blue-600 text-blue-700'
+                  : 'border-transparent text-neutral-600 hover:border-neutral-300 hover:text-neutral-900'
+              }`}
             >
-              Employee:
-            </label>
-            <select
-              id="employee-timesheet-select"
-              value={selectedEmployeeKey}
-              onChange={(e) => handleSelectEmployeeTimesheet(e.target.value)}
-              className="rounded border border-neutral-300 bg-white px-2.5 py-1.5 text-xs font-medium text-neutral-900 focus:border-blue-600 focus:outline-none"
-            >
-              <option value="ALL">All Employees</option>
-              {selectableEmployees.map((emp) => {
-                const ts = monthTimesheets.find((t) => t.employeeRecordId === emp.id);
-                const fullName = getFullName(emp);
-                return (
-                  <option key={emp.id} value={emp.id}>
-                    {fullName} ({emp.employeeId}) — {ts ? ts.status : 'Not Sent'}
-                  </option>
-                );
-              })}
-            </select>
-          </div>
-
-          {activeEmployeeTimesheet ? (
-            <div className="flex items-center gap-2">
+              <span>{tab.label}</span>
               <span
-                className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${getTimesheetStatusBadgeClass(
-                  activeEmployeeTimesheet.status,
-                )}`}
+                className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+                  isActive
+                    ? 'bg-blue-100 text-blue-700'
+                    : 'bg-neutral-100 text-neutral-600'
+                }`}
               >
-                {activeEmployeeTimesheet.status}
+                {tab.count}
               </span>
-            </div>
-          ) : (
-            selectedEmployeeKey !== 'ALL' &&
-            selectedMasterEmployee && (
-              <span className="inline-flex items-center rounded-full border border-neutral-200 bg-neutral-100 px-2.5 py-0.5 text-[11px] font-medium text-neutral-600">
-                Not Sent
-              </span>
-            )
-          )}
-        </div>
-
-        {activeEmployeeTimesheet && (
-          <div className="grid grid-cols-2 gap-3 border-t border-neutral-100 pt-3 text-xs sm:grid-cols-3 lg:grid-cols-6">
-            <div>
-              <div className="text-[11px] text-neutral-500">Month</div>
-              <div className="font-semibold text-neutral-900">
-                {formatMonthLabel(activeEmployeeTimesheet.month)}
-              </div>
-            </div>
-            <div>
-              <div className="text-[11px] text-neutral-500">Employee ID</div>
-              <div className="font-semibold text-neutral-900">
-                {activeEmployeeTimesheet.employeeId}
-              </div>
-            </div>
-            <div>
-              <div className="text-[11px] text-neutral-500">Designation / Dept</div>
-              <div className="font-medium text-neutral-800 truncate">
-                {activeEmployeeTimesheet.designation} · {activeEmployeeTimesheet.department}
-              </div>
-            </div>
-            <div>
-              <div className="text-[11px] text-neutral-500">Reporting Manager</div>
-              <div className="font-medium text-neutral-900">
-                {activeEmployeeTimesheet.reportingManager}
-              </div>
-            </div>
-            <div>
-              <div className="text-[11px] text-neutral-500">Submitter</div>
-              <div className="font-medium text-neutral-900">
-                {activeEmployeeTimesheet.submittedByEmployeeName}
-              </div>
-            </div>
-            <div>
-              <div className="text-[11px] text-neutral-500">Submit Date</div>
-              <div className="font-medium text-neutral-900">
-                {activeEmployeeTimesheet.submittedAt
-                  ? formatDateTime(activeEmployeeTimesheet.submittedAt)
-                  : 'Not submitted'}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {activeEmployeeTimesheet?.status === 'Returned to Employee' &&
-          activeEmployeeTimesheet.financeRemarks && (
-            <div className="flex items-start gap-2 rounded border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
-              <div>
-                <span className="font-semibold">Returned by Finance: </span>
-                {activeEmployeeTimesheet.financeRemarks}
-              </div>
-            </div>
-          )}
+            </button>
+          );
+        })}
       </div>
 
-      {selectedEmployeeKey === 'ALL' ? (
-        <div className="overflow-hidden rounded-md border border-neutral-200 bg-white">
-          <div className="border-b border-neutral-200 bg-neutral-50 px-4 py-2.5 text-xs font-semibold text-neutral-800">
-            All Active Employees — {formatMonthLabel(selectedMonth)} Draft Status
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left">
-              <thead>
-                <tr className="border-b border-neutral-200 bg-neutral-50 text-[11px] font-semibold uppercase tracking-wide text-neutral-600">
-                  <th className="px-3 py-2 whitespace-nowrap">Employee ID</th>
-                  <th className="px-3 py-2 whitespace-nowrap">Employee Name</th>
-                  <th className="px-3 py-2 whitespace-nowrap">Designation / Dept</th>
-                  <th className="px-3 py-2 whitespace-nowrap">Reporting Manager</th>
-                  <th className="px-3 py-2 whitespace-nowrap">Timesheet Status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-neutral-200 text-xs">
-                {filteredEmployees.length === 0 ? (
-                  <tr>
-                    <td colSpan={5} className="px-3 py-8 text-center text-neutral-500">
-                      No employees match the selected filters.
-                    </td>
-                  </tr>
-                ) : (
-                filteredEmployees.map((emp) => {
-                  const ts = monthTimesheets.find((t) => t.employeeRecordId === emp.id);
-                  const fullName = getFullName(emp);
-                  return (
-                    <tr
-                      key={emp.id}
-                      onClick={() => handleSelectEmployeeTimesheet(emp.id)}
-                      className="cursor-pointer hover:bg-neutral-50"
-                    >
-                      <td className="px-3 py-2 font-medium text-neutral-900 whitespace-nowrap">
-                        {emp.employeeId}
-                      </td>
-                      <td className="px-3 py-2 font-medium text-blue-700 hover:underline whitespace-nowrap">
-                        {fullName}
-                      </td>
-                      <td className="px-3 py-2 text-neutral-700 whitespace-nowrap">
-                        {emp.designation} · {emp.department}
-                      </td>
-                      <td className="px-3 py-2 text-neutral-700 whitespace-nowrap">
-                        {emp.reportingManager}
-                      </td>
-                      <td className="px-3 py-2 whitespace-nowrap">
-                        {ts ? (
-                          <span
-                            className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${getTimesheetStatusBadgeClass(
-                              ts.status,
-                            )}`}
-                          >
-                            {ts.status}
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center rounded-full border border-neutral-200 bg-neutral-100 px-2 py-0.5 text-[10px] font-medium text-neutral-600">
-                            Not Sent
-                          </span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                }))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      ) : !activeEmployeeTimesheet ? (
-        <div className="rounded-md border border-neutral-200 bg-white p-8 text-center">
-          <p className="text-sm font-medium text-neutral-800">
-            No draft timesheet sent to{' '}
-            {selectedMasterEmployee ? getFullName(selectedMasterEmployee) : 'this employee'} for{' '}
-            {formatMonthLabel(selectedMonth)}.
-          </p>
-          <p className="mt-1 text-xs text-neutral-500">
-            Click &ldquo;Generate &amp; Send Drafts&rdquo; above to generate and send the monthly
-            draft to this employee&apos;s portal.
-          </p>
-        </div>
-      ) : (
-        <>
-          {/* Calendar View */}
-          {employeeSummary && (
-            <div className="rounded-md border border-neutral-200 bg-white p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-3 text-xs">
-                  <span className="font-semibold text-neutral-800">
-                    Working Days: {employeeSummary.filled}/{employeeSummary.totalWorkingDays}
-                  </span>
-                  <span className="text-neutral-300">|</span>
-                  {TIMESHEET_ENTRY_OPTIONS.map((opt) => (
-                    <span key={opt.code} className="text-[11px] text-neutral-600">
-                      <strong className="text-neutral-900">{opt.code}</strong>:{' '}
-                      {opt.label.split(' – ')[1]}
-                    </span>
-                  ))}
-                </div>
-
-                {isEmployeeEditable && (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={handleFillRemaining8Hrs}
-                      className="rounded border border-neutral-300 bg-white px-2.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50"
-                    >
-                      Fill Remaining with 8hrs
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleClearAllEntries}
-                      className="rounded border border-neutral-300 bg-white px-2.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50"
-                    >
-                      Clear All Entries
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleSaveDraft}
-                      className="inline-flex items-center gap-1.5 rounded border border-neutral-300 bg-white px-3 py-1.5 text-xs font-medium text-neutral-800 hover:bg-neutral-50"
-                    >
-                      <Save className="w-3.5 h-3.5 text-neutral-600" />
-                      Save Draft
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleSubmitTimesheet}
-                      className="inline-flex items-center gap-1.5 rounded bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      {activeEmployeeTimesheet.status === 'Returned to Employee'
-                        ? 'Resubmit Timesheet'
-                        : 'Submit Timesheet'}
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              <TimesheetCalendarGrid
-                month={activeEmployeeTimesheet.month}
-                entries={
-                  isEmployeeEditable
-                    ? draftEntries
-                    : (activeEmployeeTimesheet.employeeEntries ?? activeEmployeeTimesheet.entries)
-                }
-                editable={isEmployeeEditable}
-                highlightMissing={highlightMissing}
-                onChangeEntry={(dateKey, val) => {
-                  setDraftEntries((prev) => ({ ...prev, [dateKey]: val }));
+      {/* Main Employee Table with Checkboxes & Expandable Rows */}
+      <div className="overflow-hidden rounded-md border border-neutral-200 bg-white">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-200 bg-neutral-50 px-4 py-2.5 text-xs">
+          <span className="font-semibold text-neutral-800">
+            Employees — {formatMonthLabel(selectedMonth)} ({filteredEmployees.length})
+          </span>
+          {appliedClient !== 'All' && (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-blue-200 bg-blue-50 px-2.5 py-0.5 text-[11px] font-medium text-blue-700">
+              Client: {appliedClient}
+              <button
+                type="button"
+                onClick={() => {
+                  setAppliedClient('All');
+                  setPendingClient('All');
                 }}
-              />
-
-              <div className="flex flex-wrap items-center gap-4 border-t border-neutral-100 pt-2.5 text-xs text-neutral-600">
-                <span>
-                  8hrs: <strong className="text-neutral-900">{employeeSummary.hours8}d</strong>
-                </span>
-                <span>
-                  SL: <strong className="text-neutral-900">{employeeSummary.sl}d</strong>
-                </span>
-                <span>
-                  AL: <strong className="text-neutral-900">{employeeSummary.al}d</strong>
-                </span>
-                <span>
-                  ONL: <strong className="text-neutral-900">{employeeSummary.onl}d</strong>
-                </span>
-              </div>
-            </div>
+                className="text-blue-500 hover:text-blue-800"
+                aria-label="Clear client filter"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </span>
           )}
+        </div>
 
-          {/* Audit History */}
-          <div className="rounded-md border border-neutral-200 bg-white p-4">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-neutral-800 mb-2.5">
-              <History className="w-3.5 h-3.5 text-neutral-500" />
-              Timesheet Audit History
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-left">
+            <thead>
+              <tr className="border-b border-neutral-200 bg-neutral-50 text-[11px] font-semibold uppercase tracking-wide text-neutral-600">
+                <th className="px-3 py-2.5 w-10">
+                  <input
+                    type="checkbox"
+                    checked={allVisibleSelected}
+                    onChange={handleToggleSelectAll}
+                    aria-label="Select all visible employees"
+                    className="h-3.5 w-3.5 rounded border-neutral-300 text-blue-600 focus:ring-blue-500"
+                  />
+                </th>
+                <th className="px-3 py-2.5 whitespace-nowrap">Employee ID</th>
+                <th className="px-3 py-2.5 whitespace-nowrap">Employee Name</th>
+                <th className="px-3 py-2.5 whitespace-nowrap">Client Name</th>
+                <th className="px-3 py-2.5 whitespace-nowrap">Format Type</th>
+                <th className="px-3 py-2.5 whitespace-nowrap">Draft Status</th>
+                <th className="px-3 py-2.5 whitespace-nowrap">Submission Status</th>
+                <th className="px-3 py-2.5 whitespace-nowrap text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-neutral-200 text-xs">
+              {filteredEmployees.length === 0 ? (
+                <tr>
+                  <td colSpan={8} className="px-3 py-8 text-center text-neutral-500">
+                    No employees match the selected tab or filters.
+                  </td>
+                </tr>
+              ) : (
+                filteredEmployees.map((emp) => {
+                  const meta = getEmployeeRowMeta(emp);
+                  const fullName = getFullName(emp);
+                  const isExpanded = expandedEmployeeId === emp.id;
+                  const isChecked = selectedEmployeeIds.has(emp.id);
+
+                  return (
+                    <React.Fragment key={emp.id}>
+                      <tr
+                        onClick={() => handleToggleRow(emp.id)}
+                        className={`cursor-pointer transition-colors ${
+                          isExpanded ? 'bg-blue-50/40' : 'hover:bg-neutral-50'
+                        }`}
+                      >
+                        <td
+                          className="px-3 py-2.5"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={() => handleToggleSelectOne(emp.id)}
+                            aria-label={`Select ${fullName}`}
+                            className="h-3.5 w-3.5 rounded border-neutral-300 text-blue-600 focus:ring-blue-500"
+                          />
+                        </td>
+                        <td className="px-3 py-2.5 font-medium text-neutral-900 whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            {isExpanded ? (
+                              <ChevronDown className="w-4 h-4 text-blue-600 shrink-0" />
+                            ) : (
+                              <ChevronRight className="w-4 h-4 text-neutral-400 shrink-0" />
+                            )}
+                            <span className="text-blue-700">{emp.employeeId}</span>
+                          </div>
+                        </td>
+                        <td className="px-3 py-2.5 whitespace-nowrap">
+                          <div className="font-medium text-neutral-900">{fullName}</div>
+                          <div className="text-[11px] text-neutral-500">
+                            {emp.designation} · {emp.department}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2.5 text-neutral-800 whitespace-nowrap">
+                          {meta.alloc?.clientName ?? (
+                            <span className="text-neutral-400">Not Assigned</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 whitespace-nowrap">
+                          <span className="inline-flex items-center rounded border border-neutral-200 bg-neutral-50 px-2 py-0.5 text-[11px] font-medium text-neutral-700">
+                            {meta.formatLabel}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 whitespace-nowrap">
+                          {meta.formatCategory === 'Both' ? (
+                            <div className="flex flex-wrap items-center gap-1">
+                              <span
+                                className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${getDraftBadgeClass(
+                                  meta.normalDraftStatus,
+                                )}`}
+                                title={meta.normalFailedReason}
+                              >
+                                N: {meta.normalDraftStatus}
+                              </span>
+                              <span
+                                className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${getDraftBadgeClass(
+                                  meta.clientDraftStatus,
+                                )}`}
+                                title={meta.clientFailedReason}
+                              >
+                                C: {meta.clientDraftStatus}
+                              </span>
+                            </div>
+                          ) : (
+                            <span
+                              className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${getDraftBadgeClass(
+                                meta.overallDraftStatus,
+                              )}`}
+                              title={meta.normalFailedReason || meta.clientFailedReason}
+                            >
+                              {meta.overallDraftStatus}
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 whitespace-nowrap">
+                          {meta.formatCategory === 'Both' ? (
+                            meta.normalTs || meta.clientSub ? (
+                              <div className="flex flex-wrap items-center gap-1">
+                                <span
+                                  className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+                                    meta.normalTs
+                                      ? getTimesheetStatusBadgeClass(meta.normalTs.status)
+                                      : 'border-neutral-200 bg-neutral-100 text-neutral-500'
+                                  }`}
+                                >
+                                  N:{' '}
+                                  {meta.normalTs
+                                    ? formatSubmissionLabel(meta.normalTs.status)
+                                    : '—'}
+                                </span>
+                                <span
+                                  className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+                                    meta.clientSub
+                                      ? getTimesheetStatusBadgeClass(meta.clientSub.status)
+                                      : 'border-neutral-200 bg-neutral-100 text-neutral-500'
+                                  }`}
+                                >
+                                  C:{' '}
+                                  {meta.clientSub
+                                    ? formatSubmissionLabel(meta.clientSub.status)
+                                    : '—'}
+                                </span>
+                              </div>
+                            ) : (
+                              <span className="text-neutral-400">—</span>
+                            )
+                          ) : meta.primarySubmissionStatus ? (
+                            <span
+                              className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium ${getTimesheetStatusBadgeClass(
+                                meta.primarySubmissionStatus,
+                              )}`}
+                            >
+                              {formatSubmissionLabel(meta.primarySubmissionStatus)}
+                            </span>
+                          ) : (
+                            <span className="text-neutral-400">—</span>
+                          )}
+                        </td>
+                        <td
+                          className="px-3 py-2.5 whitespace-nowrap text-right"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <div className="relative inline-flex items-center gap-1.5">
+                            {remindersByKey[`${emp.id}:${selectedMonth}`] && (
+                              <span
+                                title={`Reminder set (${remindersByKey[`${emp.id}:${selectedMonth}`].dueDate}): ${remindersByKey[`${emp.id}:${selectedMonth}`].message}`}
+                                className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700"
+                              >
+                                <Bell className="w-3 h-3" />
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setOpenActionMenuEmpId((prev) =>
+                                  prev === emp.id ? null : emp.id,
+                                )
+                              }
+                              aria-label={`Actions for ${fullName}`}
+                              className="inline-flex items-center justify-center rounded border border-neutral-200 bg-white p-1.5 text-neutral-600 hover:bg-neutral-50 hover:text-neutral-900"
+                            >
+                              <MoreVertical className="w-3.5 h-3.5" />
+                            </button>
+
+                            {openActionMenuEmpId === emp.id && (
+                              <>
+                                <div
+                                  className="fixed inset-0 z-30"
+                                  onClick={() => setOpenActionMenuEmpId(null)}
+                                  aria-hidden="true"
+                                />
+                                <div className="absolute right-0 top-full mt-1 z-40 w-40 rounded-md border border-neutral-200 bg-white py-1 shadow-lg text-left">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setOpenActionMenuEmpId(null);
+                                      setProfileEmployee(emp);
+                                    }}
+                                    className="flex w-full items-center gap-2 px-3 py-1.5 text-xs text-neutral-700 hover:bg-neutral-50"
+                                  >
+                                    <Eye className="w-3.5 h-3.5 text-neutral-500" />
+                                    View
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setOpenActionMenuEmpId(null);
+                                      handleOpenReminder(emp);
+                                    }}
+                                    className="flex w-full items-center gap-2 px-3 py-1.5 text-xs text-neutral-700 hover:bg-neutral-50"
+                                  >
+                                    <Bell className="w-3.5 h-3.5 text-amber-600" />
+                                    Set Reminder
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setOpenActionMenuEmpId(null);
+                                      handleOpenSingleSend(emp.id, true);
+                                    }}
+                                    className="flex w-full items-center gap-2 px-3 py-1.5 text-xs text-blue-700 hover:bg-blue-50"
+                                  >
+                                    <RefreshCw className="w-3.5 h-3.5 text-blue-600" />
+                                    Resend
+                                  </button>
+                                </div>
+                              </>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+
+                      {isExpanded && (
+                        <tr className="bg-neutral-50/80">
+                          <td colSpan={8} className="p-4 border-t border-neutral-200">
+                            <div className="space-y-4">
+                              {meta.formatCategory === 'Normal' &&
+                                renderNormalSection(emp, meta.normalTs)}
+
+                              {meta.formatCategory === 'Client' &&
+                                renderClientFormatSection(
+                                  emp,
+                                  meta.alloc,
+                                  meta.client,
+                                  meta.template,
+                                  meta.clientSub,
+                                )}
+
+                              {meta.formatCategory === 'Both' && (
+                                <div className="space-y-4">
+                                  {renderNormalSection(
+                                    emp,
+                                    meta.normalTs,
+                                    '1. Normal Timesheet',
+                                  )}
+                                  {renderClientFormatSection(
+                                    emp,
+                                    meta.alloc,
+                                    meta.client,
+                                    meta.template,
+                                    meta.clientSub,
+                                    '2. Client Timesheet',
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Send Confirmation Modal */}
+      {sendTargetIds && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div className="w-full max-w-md rounded-lg border border-neutral-200 bg-white p-5 shadow-xl space-y-4">
+            <div className="flex items-start justify-between">
+              <div>
+                <h2 className="text-sm font-semibold text-neutral-900">
+                  Confirm Draft Distribution
+                </h2>
+                <p className="text-xs text-neutral-600 mt-1">
+                  Send {formatMonthLabel(selectedMonth)} timesheet drafts to{' '}
+                  <strong>{sendDraftSummary.employeesCount}</strong> selected employee(s) (
+                  <strong>{sendDraftSummary.totalDrafts}</strong> draft(s) based on their client
+                  timesheet rules).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSendTargetIds(null)}
+                className="rounded p-1 text-neutral-400 hover:bg-neutral-100 hover:text-neutral-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
-            <div className="space-y-1.5">
-              {[...activeEmployeeTimesheet.auditHistory].reverse().map((item) => (
+
+            {sendDraftSummary.existingCount > 0 && (
+              <label className="flex items-start gap-2 rounded border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={resendExisting}
+                  onChange={(e) => setResendExisting(e.target.checked)}
+                  className="mt-0.5 h-3.5 w-3.5 rounded border-amber-300 text-blue-600"
+                />
+                <span>
+                  <strong>{sendDraftSummary.existingCount}</strong> draft(s) were already sent for{' '}
+                  {formatMonthLabel(selectedMonth)}. Check this box to explicitly resend them;
+                  otherwise existing drafts will be skipped.
+                </span>
+              </label>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-neutral-100">
+              <button
+                type="button"
+                onClick={() => setSendTargetIds(null)}
+                className="rounded border border-neutral-300 bg-white px-3 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmSendDrafts}
+                className="inline-flex items-center gap-1.5 rounded bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
+              >
+                <Send className="w-3.5 h-3.5" />
+                Send Drafts
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delivery Results Modal */}
+      {deliveryResults && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div className="w-full max-w-xl rounded-lg border border-neutral-200 bg-white p-5 shadow-xl space-y-4">
+            <div className="flex items-center justify-between border-b border-neutral-100 pb-2.5">
+              <h2 className="text-sm font-semibold text-neutral-900">
+                Draft Delivery Results — {formatMonthLabel(selectedMonth)}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setDeliveryResults(null)}
+                className="rounded p-1 text-neutral-400 hover:bg-neutral-100 hover:text-neutral-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="max-h-80 overflow-y-auto divide-y divide-neutral-100 border border-neutral-200 rounded">
+              {deliveryResults.map((item, idx) => (
                 <div
-                  key={item.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded border border-neutral-100 bg-neutral-50 px-3 py-1.5 text-xs"
+                  key={`${item.employeeRecordId}-${item.formatLabel}-${idx}`}
+                  className="flex items-start justify-between gap-3 px-3 py-2 text-xs"
                 >
                   <div>
-                    <span className="font-semibold text-neutral-900">{item.action}</span>
-                    {item.dateKey && (
-                      <span className="ml-1.5 text-neutral-700">
-                        ({item.dateKey}: {item.oldValue} → {item.newValue})
-                      </span>
-                    )}
-                    <span className="ml-1.5 text-neutral-500">by {item.modifiedBy}</span>
-                    {item.reason && (
-                      <span className="ml-1.5 text-neutral-600">— {item.reason}</span>
-                    )}
+                    <div className="font-medium text-neutral-900">
+                      {item.employeeName} ({item.employeeId}) ·{' '}
+                      <span className="text-neutral-600">{item.formatLabel}</span>
+                    </div>
+                    <div className="text-[11px] text-neutral-600">{item.message}</div>
                   </div>
-                  <span className="text-[11px] text-neutral-400">
-                    {formatDateTime(item.modifiedAt)}
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium shrink-0 ${
+                      item.outcome === 'Sent'
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                        : item.outcome === 'Failed'
+                          ? 'border-red-200 bg-red-50 text-red-700'
+                          : 'border-neutral-200 bg-neutral-100 text-neutral-600'
+                    }`}
+                  >
+                    {item.outcome === 'Sent' && <CheckCircle2 className="w-3 h-3" />}
+                    {item.outcome === 'Failed' && <XCircle className="w-3 h-3" />}
+                    {item.outcome}
                   </span>
                 </div>
               ))}
             </div>
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setDeliveryResults(null)}
+                className="rounded bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
+              >
+                Done
+              </button>
+            </div>
           </div>
-        </>
+        </div>
       )}
 
-      {/* Bulk Send Confirmation Dialog */}
-      <ConfirmDialog
-        open={bulkConfirmOpen}
-        title="Send Drafts to All Active Employees"
-        description={`Are you sure you want to generate and send ${formatMonthLabel(
-          selectedMonth,
-        )} draft timesheets to all active employees? Employees who already have a draft for this month will be skipped.`}
-        confirmLabel="Send Drafts"
-        onConfirm={() => {
-          setBulkConfirmOpen(false);
-          generateDraftTimesheetsForMonth(selectedMonth);
-        }}
-        onCancel={() => setBulkConfirmOpen(false)}
+      {/* Set Reminder Modal */}
+      {reminderTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <form
+            onSubmit={handleSaveReminder}
+            className="w-full max-w-md rounded-lg border border-neutral-200 bg-white p-5 shadow-xl space-y-4"
+          >
+            <div className="flex items-start justify-between border-b border-neutral-100 pb-2.5">
+              <div>
+                <h2 className="text-sm font-semibold text-neutral-900">
+                  Set Timesheet Reminder
+                </h2>
+                <p className="text-xs text-neutral-500 mt-0.5">
+                  {getFullName(reminderTarget)} ({reminderTarget.employeeId}) ·{' '}
+                  {formatMonthLabel(selectedMonth)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReminderTarget(null)}
+                className="rounded p-1 text-neutral-400 hover:bg-neutral-100 hover:text-neutral-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label
+                  htmlFor="reminder-due-date"
+                  className="block text-[11px] font-medium text-neutral-700 mb-1"
+                >
+                  Reminder / Due Date
+                </label>
+                <input
+                  id="reminder-due-date"
+                  type="date"
+                  required
+                  value={reminderDueDate}
+                  onChange={(e) => setReminderDueDate(e.target.value)}
+                  className="w-full rounded border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-blue-600 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="reminder-message"
+                  className="block text-[11px] font-medium text-neutral-700 mb-1"
+                >
+                  Reminder Message
+                </label>
+                <textarea
+                  id="reminder-message"
+                  rows={3}
+                  required
+                  value={reminderMessage}
+                  onChange={(e) => setReminderMessage(e.target.value)}
+                  placeholder="Enter reminder note for the employee..."
+                  className="w-full rounded border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-blue-600 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-neutral-100">
+              <button
+                type="button"
+                onClick={() => setReminderTarget(null)}
+                className="rounded border border-neutral-300 bg-white px-3 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="inline-flex items-center gap-1.5 rounded bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
+              >
+                <Bell className="w-3.5 h-3.5" />
+                Send Reminder
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Employee 360 Profile Modal */}
+      <EmployeeProfileDrawer
+        employee={profileEmployee}
+        onClose={() => setProfileEmployee(null)}
       />
     </div>
   );

@@ -13,10 +13,23 @@ import { POPage } from './pages/POPage';
 import { TimesheetsPage } from './pages/TimesheetsPage';
 import { TimesheetApprovalsPage } from './pages/TimesheetApprovalsPage';
 import { ClientTimesheetPage } from './pages/ClientTimesheetPage';
+import { LeaveManagementPage } from './pages/LeaveManagementPage';
+import { LeaveSetupPage } from './pages/LeaveSetupPage';
+import { AttendancePage } from './pages/AttendancePage';
 import { OfferResponsePage } from './pages/OfferResponsePage';
 import { DocumentSubmissionPage } from './pages/DocumentSubmissionPage';
 
+const OnboardingPreview = React.lazy(() => import('./pages/OnboardingPreview'));
+
 export const App: React.FC = () => {
+  if (window.location.pathname === '/onboarding-preview') {
+    return (
+      <React.Suspense fallback="Opening document…">
+        <OnboardingPreview />
+      </React.Suspense>
+    );
+  }
+
   return (
     <HRMSProvider>
       <BrowserRouter>
@@ -44,6 +57,10 @@ export const App: React.FC = () => {
                   <Route path="/timesheets" element={<TimesheetsPage />} />
                   <Route path="/timesheet-approvals" element={<TimesheetApprovalsPage />} />
                   <Route path="/client-timesheet" element={<ClientTimesheetPage />} />
+                  <Route path="/leave-management" element={<LeaveManagementPage />} />
+                  <Route path="/leave-management/balances" element={<LeaveManagementPage key="balances" balanceView />} />
+                  <Route path="/leave-management/setup" element={<LeaveSetupPage />} />
+                  <Route path="/attendance/*" element={<AttendancePage />} />
                   <Route path="*" element={<Navigate to="/offered-candidates" replace />} />
                 </Routes>
               </AppLayout>

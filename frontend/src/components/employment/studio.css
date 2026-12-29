@@ -1,0 +1,23 @@
+.el-studio {
+  @apply fixed inset-0 m-0 h-full max-h-none w-full max-w-none overflow-hidden bg-white text-xs text-zinc-900;
+}
+.el-studio[open] { display:flex; flex-direction:column; }
+.el-studio .el-btn { min-height:36px; }
+.el-studio .el-input { color:#17223a; opacity:1; }
+.el-studio h2 { font-weight:600; }
+.el-fields { @apply mt-3 grid min-w-0 grid-cols-2 gap-3; }
+.el-fields label { min-width:0; }
+.el-fields textarea { height:66px; padding-block:7px; resize:vertical; }
+.el-split { display:grid; grid-template-columns:40% 60%; flex:1; min-height:0; }
+.el-tabs { @apply grid shrink-0 grid-cols-2 border-b; }
+.el-tabs button { @apply border-b-2 border-transparent p-2.5 font-medium text-slate-600 hover:bg-slate-50; }
+.el-tabs button[aria-pressed=true] { @apply border-blue-600 bg-blue-50 text-blue-700; }
+.el-clause { @apply rounded-lg border p-3; }
+.el-clause summary { cursor:pointer; font-weight:600; }
+.el-clause textarea { height:auto; padding:10px; line-height:1.5; margin-top:10px; }
+@media screen and (max-width:850px) {
+  .el-split { grid-template-columns:100%; grid-template-rows:45% 55%; }
+  .el-studio > div:first-child,.el-studio > div:nth-child(3) { padding:8px 12px; }
+  .el-studio .el-btn { padding-inline:6px; min-height:30px; font-size:11px; }
+  .el-tabs button { padding:5px; font-size:11px; }
+}

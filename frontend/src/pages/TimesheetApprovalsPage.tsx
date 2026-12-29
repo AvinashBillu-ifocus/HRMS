@@ -658,6 +658,7 @@ export const TimesheetApprovalsPage: React.FC = () => {
                 month={selectedTimesheet.month}
                 entries={selectedTimesheet.entries}
                 editable={canFinanceEdit}
+                displayMode={tab === 'finance' ? 'employee' : 'approval'}
                 onChangeEntry={handleFinanceEntryChange}
               />
 

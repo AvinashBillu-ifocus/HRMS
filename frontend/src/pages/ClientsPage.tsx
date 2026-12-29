@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import {
   Building2,
@@ -6,6 +7,7 @@ import {
   Download,
   Eye,
   EyeOff,
+  Filter,
   Pencil,
   Plus,
   PowerOff,
@@ -61,6 +63,37 @@ export const ClientsPage: React.FC = () => {
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'All' | ClientStatus>('All');
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [filterSearch, setFilterSearch] = useState('');
+  const filterBtnRef = useRef<HTMLButtonElement | null>(null);
+  const [filterPos, setFilterPos] = useState<{ top: number; right: number; maxHeight: number }>({
+    top: 180,
+    right: 24,
+    maxHeight: 460,
+  });
+
+  // Applied filter fields
+  const [appliedClientId, setAppliedClientId] = useState<string>('All');
+  const [appliedFormat, setAppliedFormat] = useState<string>('All');
+  const [appliedBillable, setAppliedBillable] = useState<string>('All');
+  const [appliedBillingMin, setAppliedBillingMin] = useState<string>('');
+  const [appliedBillingMax, setAppliedBillingMax] = useState<string>('');
+  const [appliedHeadcountMin, setAppliedHeadcountMin] = useState<string>('');
+  const [appliedHeadcountMax, setAppliedHeadcountMax] = useState<string>('');
+  const [appliedLocation, setAppliedLocation] = useState<string>('All');
+  const [appliedContactPerson, setAppliedContactPerson] = useState<string>('All');
+
+  // Pending filter fields inside popover
+  const [pendingStatus, setPendingStatus] = useState<'All' | ClientStatus>('All');
+  const [pendingClientId, setPendingClientId] = useState<string>('All');
+  const [pendingFormat, setPendingFormat] = useState<string>('All');
+  const [pendingBillable, setPendingBillable] = useState<string>('All');
+  const [pendingBillingMin, setPendingBillingMin] = useState<string>('');
+  const [pendingBillingMax, setPendingBillingMax] = useState<string>('');
+  const [pendingHeadcountMin, setPendingHeadcountMin] = useState<string>('');
+  const [pendingHeadcountMax, setPendingHeadcountMax] = useState<string>('');
+  const [pendingLocation, setPendingLocation] = useState<string>('All');
+  const [pendingContactPerson, setPendingContactPerson] = useState<string>('All');
   const [activeView, setActiveView] = useState<'clients' | 'employees' | 'billable' | 'non_billable'>('clients');
   const [visibleColumns, setVisibleColumns] = useState<string[]>(COLUMNS.map((c) => c.key));
   const [page, setPage] = useState(1);
@@ -157,18 +190,153 @@ export const ClientsPage: React.FC = () => {
     };
   }, [state.clients, state.purchaseOrders]);
 
+  const locationOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const c of state.clients) {
+      if (c.location) set.add(c.location);
+    }
+    return Array.from(set).sort();
+  }, [state.clients]);
+
+  const contactPersonOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const c of state.clients) {
+      if (c.contactPerson) set.add(c.contactPerson);
+    }
+    return Array.from(set).sort();
+  }, [state.clients]);
+
+  const activeFilterCount =
+    (statusFilter !== 'All' ? 1 : 0) +
+    (appliedClientId !== 'All' ? 1 : 0) +
+    (appliedFormat !== 'All' ? 1 : 0) +
+    (appliedBillable !== 'All' ? 1 : 0) +
+    (appliedBillingMin.trim() || appliedBillingMax.trim() ? 1 : 0) +
+    (appliedHeadcountMin.trim() || appliedHeadcountMax.trim() ? 1 : 0) +
+    (appliedLocation !== 'All' ? 1 : 0) +
+    (appliedContactPerson !== 'All' ? 1 : 0);
+
+  const handleToggleFilters = () => {
+    if (!filterOpen) {
+      if (filterBtnRef.current) {
+        const rect = filterBtnRef.current.getBoundingClientRect();
+        const top = rect.bottom + 8;
+        const right = Math.max(12, window.innerWidth - rect.right);
+        const maxHeight = Math.max(260, window.innerHeight - top - 16);
+        setFilterPos({ top, right, maxHeight });
+      }
+      setPendingStatus(statusFilter);
+      setPendingClientId(appliedClientId);
+      setPendingFormat(appliedFormat);
+      setPendingBillable(appliedBillable);
+      setPendingBillingMin(appliedBillingMin);
+      setPendingBillingMax(appliedBillingMax);
+      setPendingHeadcountMin(appliedHeadcountMin);
+      setPendingHeadcountMax(appliedHeadcountMax);
+      setPendingLocation(appliedLocation);
+      setPendingContactPerson(appliedContactPerson);
+      setFilterSearch('');
+    }
+    setFilterOpen((prev) => !prev);
+  };
+
+  const handleApplyFilters = () => {
+    setStatusFilter(pendingStatus);
+    setAppliedClientId(pendingClientId);
+    setAppliedFormat(pendingFormat);
+    setAppliedBillable(pendingBillable);
+    setAppliedBillingMin(pendingBillingMin);
+    setAppliedBillingMax(pendingBillingMax);
+    setAppliedHeadcountMin(pendingHeadcountMin);
+    setAppliedHeadcountMax(pendingHeadcountMax);
+    setAppliedLocation(pendingLocation);
+    setAppliedContactPerson(pendingContactPerson);
+    setPage(1);
+    setFilterOpen(false);
+  };
+
+  const handleClearAllFilters = () => {
+    setPendingStatus('All');
+    setPendingClientId('All');
+    setPendingFormat('All');
+    setPendingBillable('All');
+    setPendingBillingMin('');
+    setPendingBillingMax('');
+    setPendingHeadcountMin('');
+    setPendingHeadcountMax('');
+    setPendingLocation('All');
+    setPendingContactPerson('All');
+    setStatusFilter('All');
+    setAppliedClientId('All');
+    setAppliedFormat('All');
+    setAppliedBillable('All');
+    setAppliedBillingMin('');
+    setAppliedBillingMax('');
+    setAppliedHeadcountMin('');
+    setAppliedHeadcountMax('');
+    setAppliedLocation('All');
+    setAppliedContactPerson('All');
+    setFilterSearch('');
+    setPage(1);
+    setFilterOpen(false);
+  };
+
   const filteredClients = useMemo(() => {
     const q = search.trim().toLowerCase();
+    const minBill = appliedBillingMin.trim() ? Number(appliedBillingMin) : null;
+    const maxBill = appliedBillingMax.trim() ? Number(appliedBillingMax) : null;
+    const minHc = appliedHeadcountMin.trim() ? Number(appliedHeadcountMin) : null;
+    const maxHc = appliedHeadcountMax.trim() ? Number(appliedHeadcountMax) : null;
+
     return state.clients.filter((client) => {
       const matchesSearch =
         !q ||
         client.clientId.toLowerCase().includes(q) ||
         client.clientName.toLowerCase().includes(q);
-      const matchesStatus = statusFilter === 'All' || client.status === statusFilter;
+      if (!matchesSearch) return false;
+      if (statusFilter !== 'All' && client.status !== statusFilter) return false;
+      if (appliedClientId !== 'All' && client.clientId !== appliedClientId) return false;
+      if (appliedFormat !== 'All') {
+        const fmt = client.timesheetFormat || 'Normal format';
+        if (fmt !== appliedFormat) return false;
+      }
+      if (appliedLocation !== 'All' && client.location !== appliedLocation) return false;
+      if (appliedContactPerson !== 'All' && client.contactPerson !== appliedContactPerson) {
+        return false;
+      }
 
-      return matchesSearch && matchesStatus;
+      const metrics = clientMetricsMap.get(client.clientId);
+      const hc = metrics?.headcount ?? 0;
+      const billableCount = metrics?.billableCount ?? 0;
+      if (appliedBillable === 'Billable' && billableCount === 0) return false;
+      if (appliedBillable === 'Non-Billable' && billableCount > 0) return false;
+
+      if (minHc !== null && !Number.isNaN(minHc) && hc < minHc) return false;
+      if (maxHc !== null && !Number.isNaN(maxHc) && hc > maxHc) return false;
+
+      const numericBilling = metrics
+        ? parseNumericRate(metrics.billingPerMonth)
+        : client.monthlyBilling ?? 0;
+      if (minBill !== null && !Number.isNaN(minBill) && numericBilling < minBill) return false;
+      if (maxBill !== null && !Number.isNaN(maxBill) && numericBilling > maxBill) return false;
+
+      return true;
     });
-  }, [state.clients, search, statusFilter]);
+  }, [
+    state.clients,
+    search,
+    statusFilter,
+    appliedClientId,
+    appliedFormat,
+    appliedLocation,
+    appliedContactPerson,
+    appliedBillable,
+    appliedBillingMin,
+    appliedBillingMax,
+    appliedHeadcountMin,
+    appliedHeadcountMax,
+    clientMetricsMap,
+  ]);
 
   const allocatedEmployeeRows = useMemo(() => {
     const map = new Map<
@@ -505,6 +673,305 @@ export const ClientsPage: React.FC = () => {
 
         {activeView === 'clients' && (
           <div className="flex items-center gap-2">
+            {/* Filters Popover Button */}
+            <div className="relative">
+              <button
+                ref={filterBtnRef}
+                type="button"
+                onClick={handleToggleFilters}
+                className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                  filterOpen || activeFilterCount > 0
+                    ? 'border-blue-300 bg-blue-50 text-blue-700'
+                    : 'border-neutral-300 bg-white text-neutral-800 hover:bg-neutral-50'
+                }`}
+              >
+                <Filter className="w-3.5 h-3.5" />
+                Filters
+                {activeFilterCount > 0 && (
+                  <span className="rounded-full bg-blue-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                    {activeFilterCount}
+                  </span>
+                )}
+              </button>
+
+              {filterOpen &&
+                createPortal(
+                  <>
+                    <div
+                      className="fixed inset-0 z-40"
+                      onClick={() => setFilterOpen(false)}
+                      aria-hidden="true"
+                    />
+                    <div
+                      style={{
+                        top: `${filterPos.top}px`,
+                        right: `${filterPos.right}px`,
+                        maxHeight: `${filterPos.maxHeight}px`,
+                      }}
+                      className="fixed z-50 w-[440px] max-w-[calc(100vw-2rem)] flex flex-col rounded-lg border border-neutral-200 bg-white shadow-xl"
+                    >
+                      <div className="flex items-center justify-between border-b border-neutral-100 px-4 py-3 shrink-0">
+                        <span className="text-sm font-semibold text-neutral-900">Filters</span>
+                        <button
+                          type="button"
+                          onClick={handleClearAllFilters}
+                          className="text-xs font-medium text-neutral-500 hover:text-neutral-800"
+                        >
+                          Clear all
+                        </button>
+                      </div>
+
+                      <div className="flex-1 overflow-y-auto p-4 space-y-4">
+                      <div className="relative">
+                        <Search className="w-3.5 h-3.5 text-neutral-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="text"
+                          value={filterSearch}
+                          onChange={(e) => setFilterSearch(e.target.value)}
+                          placeholder="Add filter: find a filter by name"
+                          className="w-full rounded border border-neutral-200 bg-white pl-8 pr-2.5 py-1.5 text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-blue-600 focus:outline-none"
+                        />
+                      </div>
+
+                      {(() => {
+                        const fq = filterSearch.trim().toLowerCase();
+                        const matchField = (label: string) =>
+                          !fq || label.toLowerCase().includes(fq);
+
+                        return (
+                          <>
+                            {(matchField('status') ||
+                              matchField('client') ||
+                              matchField('timesheet format')) && (
+                              <div className="space-y-2.5 border-t border-neutral-100 pt-3">
+                                <div className="text-[11px] font-semibold uppercase tracking-wide text-neutral-500">
+                                  CLIENT
+                                </div>
+                                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                  {matchField('status') && (
+                                    <div>
+                                      <label className="block text-[11px] font-medium text-neutral-700 mb-1">
+                                        Status
+                                      </label>
+                                      <select
+                                        value={pendingStatus}
+                                        onChange={(e) =>
+                                          setPendingStatus(
+                                            e.target.value as 'All' | ClientStatus,
+                                          )
+                                        }
+                                        className="w-full rounded border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-blue-600 focus:outline-none"
+                                      >
+                                        <option value="All">All</option>
+                                        <option value="Active">Active</option>
+                                        <option value="Inactive">Inactive</option>
+                                      </select>
+                                    </div>
+                                  )}
+
+                                  {matchField('timesheet format') && (
+                                    <div>
+                                      <label className="block text-[11px] font-medium text-neutral-700 mb-1">
+                                        Timesheet Format
+                                      </label>
+                                      <select
+                                        value={pendingFormat}
+                                        onChange={(e) => setPendingFormat(e.target.value)}
+                                        className="w-full rounded border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-blue-600 focus:outline-none"
+                                      >
+                                        <option value="All">All</option>
+                                        <option value="Normal format">Normal format</option>
+                                        <option value="Client format">Client format</option>
+                                        <option value="Normal format and client format">
+                                          Normal &amp; Client format
+                                        </option>
+                                      </select>
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+
+                            {(matchField('client') ||
+                              matchField('billable') ||
+                              matchField('billing') ||
+                              matchField('headcount')) && (
+                              <div className="space-y-2.5 border-t border-neutral-100 pt-3">
+                                <div className="text-[11px] font-semibold uppercase tracking-wide text-neutral-500">
+                                  CLIENT &amp; BILLING
+                                </div>
+                                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                  {matchField('client') && (
+                                    <div>
+                                      <label className="block text-[11px] font-medium text-neutral-700 mb-1">
+                                        Client
+                                      </label>
+                                      <select
+                                        value={pendingClientId}
+                                        onChange={(e) => setPendingClientId(e.target.value)}
+                                        className="w-full rounded border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-blue-600 focus:outline-none"
+                                      >
+                                        <option value="All">All</option>
+                                        {state.clients.map((c) => (
+                                          <option key={c.id} value={c.clientId}>
+                                            {c.clientName}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                  )}
+
+                                  {matchField('billable') && (
+                                    <div>
+                                      <label className="block text-[11px] font-medium text-neutral-700 mb-1">
+                                        Billable
+                                      </label>
+                                      <select
+                                        value={pendingBillable}
+                                        onChange={(e) => setPendingBillable(e.target.value)}
+                                        className="w-full rounded border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-blue-600 focus:outline-none"
+                                      >
+                                        <option value="All">All</option>
+                                        <option value="Billable">Billable</option>
+                                        <option value="Non-Billable">Non-Billable</option>
+                                      </select>
+                                    </div>
+                                  )}
+                                </div>
+
+                                {matchField('billing') && (
+                                  <div>
+                                    <label className="block text-[11px] font-medium text-neutral-700 mb-1">
+                                      Monthly Billing (₹)
+                                    </label>
+                                    <div className="flex items-center gap-2">
+                                      <input
+                                        type="number"
+                                        placeholder="Min"
+                                        value={pendingBillingMin}
+                                        onChange={(e) => setPendingBillingMin(e.target.value)}
+                                        className="w-full rounded border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-blue-600 focus:outline-none"
+                                      />
+                                      <span className="text-neutral-400">–</span>
+                                      <input
+                                        type="number"
+                                        placeholder="Max"
+                                        value={pendingBillingMax}
+                                        onChange={(e) => setPendingBillingMax(e.target.value)}
+                                        className="w-full rounded border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-blue-600 focus:outline-none"
+                                      />
+                                    </div>
+                                  </div>
+                                )}
+
+                                {matchField('headcount') && (
+                                  <div>
+                                    <label className="block text-[11px] font-medium text-neutral-700 mb-1">
+                                      Headcount
+                                    </label>
+                                    <div className="flex items-center gap-2">
+                                      <input
+                                        type="number"
+                                        placeholder="Min"
+                                        value={pendingHeadcountMin}
+                                        onChange={(e) =>
+                                          setPendingHeadcountMin(e.target.value)
+                                        }
+                                        className="w-full rounded border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-blue-600 focus:outline-none"
+                                      />
+                                      <span className="text-neutral-400">–</span>
+                                      <input
+                                        type="number"
+                                        placeholder="Max"
+                                        value={pendingHeadcountMax}
+                                        onChange={(e) =>
+                                          setPendingHeadcountMax(e.target.value)
+                                        }
+                                        className="w-full rounded border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-blue-600 focus:outline-none"
+                                      />
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+
+                            {(matchField('location') || matchField('contact person')) && (
+                              <div className="space-y-2.5 border-t border-neutral-100 pt-3">
+                                <div className="text-[11px] font-semibold uppercase tracking-wide text-neutral-500">
+                                  ORGANISATION
+                                </div>
+                                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                  {matchField('location') && (
+                                    <div>
+                                      <label className="block text-[11px] font-medium text-neutral-700 mb-1">
+                                        Location
+                                      </label>
+                                      <select
+                                        value={pendingLocation}
+                                        onChange={(e) => setPendingLocation(e.target.value)}
+                                        className="w-full rounded border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-blue-600 focus:outline-none"
+                                      >
+                                        <option value="All">All</option>
+                                        {locationOptions.map((loc) => (
+                                          <option key={loc} value={loc}>
+                                            {loc}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                  )}
+
+                                  {matchField('contact person') && (
+                                    <div>
+                                      <label className="block text-[11px] font-medium text-neutral-700 mb-1">
+                                        Contact Person
+                                      </label>
+                                      <select
+                                        value={pendingContactPerson}
+                                        onChange={(e) =>
+                                          setPendingContactPerson(e.target.value)
+                                        }
+                                        className="w-full rounded border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-900 focus:border-blue-600 focus:outline-none"
+                                      >
+                                        <option value="All">All</option>
+                                        {contactPersonOptions.map((cp) => (
+                                          <option key={cp} value={cp}>
+                                            {cp}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+                          </>
+                        );
+                      })()}
+                    </div>
+
+                      <div className="flex items-center justify-end gap-2 border-t border-neutral-100 px-4 py-3 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setFilterOpen(false)}
+                          className="rounded border border-neutral-300 bg-white px-3 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleApplyFilters}
+                          className="rounded bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
+                        >
+                          Apply
+                        </button>
+                      </div>
+                    </div>
+                  </>,
+                  document.body,
+                )}
+            </div>
+
             <ColumnSelector
               columns={COLUMNS}
               visibleKeys={visibleColumns}
