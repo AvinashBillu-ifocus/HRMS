@@ -525,6 +525,23 @@ export interface ClientTemplateMergeRange {
   e: { r: number; c: number };
 }
 
+export interface ClientTemplateCellStyle {
+  bg?: string;
+  color?: string;
+  bold?: boolean;
+  italic?: boolean;
+  fontSize?: number;
+  align?: string;
+  vAlign?: string;
+  wrapText?: boolean;
+  borders?: {
+    top?: string;
+    right?: string;
+    bottom?: string;
+    left?: string;
+  };
+}
+
 export interface ClientTemplateSheet {
   name: string;
   headers: string[];
@@ -533,6 +550,10 @@ export interface ClientTemplateSheet {
   rawRows?: (string | number)[][];
   merges?: ClientTemplateMergeRange[];
   formulas?: Record<string, string>;
+  cellStyles?: Record<string, ClientTemplateCellStyle>;
+  colWidths?: number[];
+  rowHeights?: number[];
+  dataValidations?: Record<string, string[]>;
 }
 
 export interface ClientTimesheetTemplate {
@@ -546,6 +567,7 @@ export interface ClientTimesheetTemplate {
   version: number;
   isActive: boolean;
   fileName: string;
+  originalFileBase64?: string;
   sheets: ClientTemplateSheet[];
   createdBy: string;
   createdAt: string;

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
@@ -9,6 +9,7 @@ import {
   FileSpreadsheet,
   MoreVertical,
   RefreshCw,
+  Save,
   Search,
   Trash2,
   Upload,
@@ -18,8 +19,9 @@ import { useHRMS } from '../context/HRMSContext';
 import type { ClientTemplateSheet, ClientTimesheetTemplate } from '../types/hrms';
 import { formatDate } from '../utils/formatters';
 import { getMonthDaysCount } from '../utils/timesheetUtils';
-import { parseXlsxTemplateFile } from '../utils/xlsxImport';
+import { base64ToBlob, fileToBase64, parseXlsxTemplateFile } from '../utils/xlsxImport';
 import { exportWorkbookToXlsx } from '../utils/xlsxExport';
+import { evaluateExcelSumFormula } from '../utils/excelFormulaEval';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 
 function toExcelColLetter(idx: number): string {
@@ -65,6 +67,7 @@ export const ClientTimesheetPage: React.FC = () => {
     saveClientTemplate,
     deleteClientTemplate,
     setActiveClientTemplate,
+    updateClientTemplateGrid,
   } = useHRMS();
 
   const [search, setSearch] = useState('');
@@ -87,13 +90,36 @@ export const ClientTimesheetPage: React.FC = () => {
   const [uploadEndDate, setUploadEndDate] = useState('2026-12-31');
   const [uploadTemplateName, setUploadTemplateName] = useState('');
   const [uploadFileName, setUploadFileName] = useState('');
+  const [uploadOriginalBase64, setUploadOriginalBase64] = useState<string | undefined>(undefined);
   const [parsedSheets, setParsedSheets] = useState<ClientTemplateSheet[]>([]);
   const [uploadPreviewSheetIdx, setUploadPreviewSheetIdx] = useState(0);
   const [parsing, setParsing] = useState(false);
 
-  // View Original Excel Template Modal state
+  // View / Edit Original Excel Template state
   const [previewTemplate, setPreviewTemplate] = useState<ClientTimesheetTemplate | null>(null);
   const [previewSheetIdx, setPreviewSheetIdx] = useState(0);
+  const [previewGridRows, setPreviewGridRows] = useState<(string | number)[][]>([]);
+  const [customColWidths, setCustomColWidths] = useState<Record<number, number>>({});
+  const [customRowHeights, setCustomRowHeights] = useState<Record<number, number>>({});
+
+  useEffect(() => {
+    if (!previewTemplate) {
+      setPreviewGridRows([]);
+      setCustomColWidths({});
+      setCustomRowHeights({});
+      return;
+    }
+    const sheet = previewTemplate.sheets[previewSheetIdx] ?? previewTemplate.sheets[0];
+    const base =
+      sheet?.rawRows && sheet.rawRows.length > 0
+        ? sheet.rawRows
+        : sheet
+          ? [sheet.headers, ...sheet.sampleRows]
+          : [];
+    setPreviewGridRows(base.map((r) => [...r]));
+    setCustomColWidths({});
+    setCustomRowHeights({});
+  }, [previewTemplate, previewSheetIdx]);
 
   // Delete Confirmation Modal state
   const [deleteTarget, setDeleteTarget] = useState<ClientTimesheetTemplate | null>(null);
@@ -154,6 +180,7 @@ export const ClientTimesheetPage: React.FC = () => {
       setUploadTemplateName('');
     }
     setUploadFileName('');
+    setUploadOriginalBase64(undefined);
     setParsedSheets([]);
     setUploadPreviewSheetIdx(0);
     setUploadOpen(true);
@@ -164,9 +191,13 @@ export const ClientTimesheetPage: React.FC = () => {
     if (!file) return;
     setParsing(true);
     try {
-      const sheets = await parseXlsxTemplateFile(file);
+      const [sheets, base64] = await Promise.all([
+        parseXlsxTemplateFile(file),
+        fileToBase64(file),
+      ]);
       setParsedSheets(sheets);
       setUploadFileName(file.name);
+      setUploadOriginalBase64(base64);
       setUploadPreviewSheetIdx(0);
       if (!uploadTemplateName.trim()) {
         setUploadTemplateName(file.name.replace(/\.xlsx$/i, ''));
@@ -177,6 +208,7 @@ export const ClientTimesheetPage: React.FC = () => {
       pushToast('error', 'Template upload failed', msg);
       setParsedSheets([]);
       setUploadFileName('');
+      setUploadOriginalBase64(undefined);
     } finally {
       setParsing(false);
     }
@@ -198,6 +230,7 @@ export const ClientTimesheetPage: React.FC = () => {
       endDate: uploadEndDate,
       templateName: uploadTemplateName || uploadFileName.replace(/\.xlsx$/i, ''),
       fileName: uploadFileName,
+      originalFileBase64: uploadOriginalBase64,
       sheets: parsedSheets,
       setActive: true,
       isReplace: isReplaceMode,
@@ -206,29 +239,47 @@ export const ClientTimesheetPage: React.FC = () => {
       setUploadOpen(false);
       setParsedSheets([]);
       setUploadFileName('');
+      setUploadOriginalBase64(undefined);
       setUploadTemplateName('');
     }
   };
 
   const handleDownloadTemplate = (tpl: ClientTimesheetTemplate) => {
+    const filename =
+      tpl.fileName || `${tpl.clientName}_${tpl.templateName}_v${tpl.version}.xlsx`;
+    if (tpl.originalFileBase64) {
+      const blob = base64ToBlob(
+        tpl.originalFileBase64,
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      );
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      pushToast('success', 'Downloaded original Excel file', filename);
+      return;
+    }
     const sheets = tpl.sheets.map((s) => ({
       name: s.name,
       rows: s.rawRows && s.rawRows.length > 0 ? s.rawRows : [s.headers, ...s.sampleRows],
     }));
-    const filename =
-      tpl.fileName || `${tpl.clientName}_${tpl.templateName}_v${tpl.version}.xlsx`;
     exportWorkbookToXlsx(filename, sheets);
     pushToast('success', 'Downloaded original template', filename);
   };
 
   if (previewTemplate) {
     const sheet = previewTemplate.sheets[previewSheetIdx] ?? previewTemplate.sheets[0];
-    const gridRows: (string | number)[][] =
+    const baseRows: (string | number)[][] =
       sheet?.rawRows && sheet.rawRows.length > 0
         ? sheet.rawRows
         : sheet
           ? [sheet.headers, ...sheet.sampleRows]
           : [];
+    const gridRows = previewGridRows.length > 0 ? previewGridRows : baseRows;
     const maxCols = Math.max(
       sheet?.headers.length ?? 0,
       ...gridRows.map((r) => r.length),
@@ -236,6 +287,78 @@ export const ClientTimesheetPage: React.FC = () => {
     );
     const merges = sheet?.merges ?? [];
     const formulas = sheet?.formulas ?? {};
+    const cellStyles = sheet?.cellStyles ?? {};
+    const dataValidations = sheet?.dataValidations ?? {};
+    const baseColWidths = sheet?.colWidths ?? [];
+    const baseRowHeights = sheet?.rowHeights ?? [];
+
+    const getColWidth = (cIdx: number) =>
+      customColWidths[cIdx] ?? baseColWidths[cIdx] ?? (cIdx < 4 ? 110 : 68);
+    const getRowHeight = (rIdx: number) =>
+      customRowHeights[rIdx] ?? baseRowHeights[rIdx] ?? 28;
+    const totalTableWidth =
+      40 + Array.from({ length: maxCols }).reduce<number>((sum, _, i) => sum + getColWidth(i), 0);
+
+    const startColResize = (cIdx: number, startX: number) => {
+      const startW = getColWidth(cIdx);
+      const onMove = (ev: MouseEvent) => {
+        setCustomColWidths((prev) => ({
+          ...prev,
+          [cIdx]: Math.max(44, startW + (ev.clientX - startX)),
+        }));
+      };
+      const onUp = () => {
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    };
+
+    const startRowResize = (rIdx: number, startY: number) => {
+      const startH = getRowHeight(rIdx);
+      const onMove = (ev: MouseEvent) => {
+        setCustomRowHeights((prev) => ({
+          ...prev,
+          [rIdx]: Math.max(22, startH + (ev.clientY - startY)),
+        }));
+      };
+      const onUp = () => {
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    };
+
+    const handleCellKeyDown = (
+      e: React.KeyboardEvent<HTMLInputElement | HTMLSelectElement>,
+      rIdx: number,
+      cIdx: number,
+    ) => {
+      let dr = 0;
+      let dc = 0;
+      if (e.key === 'ArrowUp') dr = -1;
+      else if (e.key === 'ArrowDown' || e.key === 'Enter') dr = 1;
+      else if (e.key === 'ArrowLeft') dc = -1;
+      else if (e.key === 'ArrowRight') dc = 1;
+      else return;
+
+      e.preventDefault();
+      let nr = rIdx + dr;
+      let nc = cIdx + dc;
+      while (nr >= 0 && nr < gridRows.length && nc >= 0 && nc < maxCols) {
+        const el = document.querySelector<HTMLElement>(
+          `[data-excel-cell="${nr}:${nc}"]`,
+        );
+        if (el) {
+          el.focus();
+          break;
+        }
+        nr += dr;
+        nc += dc;
+      }
+    };
 
     const skipCell = new Set<string>();
     const spanMap = new Map<string, { colSpan: number; rowSpan: number }>();
@@ -252,6 +375,16 @@ export const ClientTimesheetPage: React.FC = () => {
       }
     }
 
+    const handleUpdatePreviewCell = (rIdx: number, cIdx: number, value: string) => {
+      setPreviewGridRows((prev) => {
+        const next = prev.map((r) => [...r]);
+        while (next.length <= rIdx) next.push([]);
+        while (next[rIdx].length <= cIdx) next[rIdx].push('');
+        next[rIdx][cIdx] = value;
+        return next;
+      });
+    };
+
     return (
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
@@ -259,7 +392,7 @@ export const ClientTimesheetPage: React.FC = () => {
             <button
               type="button"
               onClick={() => setPreviewTemplate(null)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               Back to Client Timesheet
@@ -275,40 +408,81 @@ export const ClientTimesheetPage: React.FC = () => {
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => handleDownloadTemplate(previewTemplate)}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Download Original (.xlsx)
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                updateClientTemplateGrid(previewTemplate.id, previewSheetIdx, gridRows)
+              }
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              <Save className="w-3.5 h-3.5 text-slate-500" />
+              Save Changes
+            </button>
+            <button
+              type="button"
+              onClick={() => handleDownloadTemplate(previewTemplate)}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 text-xs font-medium text-white hover:bg-blue-700"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Download Original (.xlsx)
+            </button>
+          </div>
         </div>
 
-        {/* Excel-like Spreadsheet Canvas */}
+        {/* Excel-like Spreadsheet Canvas (original Excel dimensions + resize + keyboard nav) */}
         <div className="overflow-hidden rounded-xl border border-slate-300 bg-white shadow-sm">
-          <div className="overflow-x-auto max-h-[72vh]">
-            <table className="border-collapse text-xs font-sans">
+          <div className="overflow-auto max-h-[72vh]">
+            <table
+              style={{ width: `${totalTableWidth}px`, tableLayout: 'fixed' }}
+              className="border-collapse text-xs font-sans"
+            >
+              <colgroup>
+                <col style={{ width: '40px' }} />
+                {Array.from({ length: maxCols }).map((_, cIdx) => (
+                  <col key={cIdx} style={{ width: `${getColWidth(cIdx)}px` }} />
+                ))}
+              </colgroup>
               <thead className="sticky top-0 z-10">
-                <tr className="bg-slate-100 text-[11px] font-semibold text-slate-600">
-                  <th className="sticky left-0 z-20 w-10 border-b border-r border-slate-300 bg-slate-200 px-2 py-1.5 text-center">
+                <tr className="h-7 bg-slate-100 text-[11px] font-semibold text-slate-600">
+                  <th className="sticky left-0 z-20 border-b border-r border-slate-300 bg-slate-200 px-1 py-1 text-center">
                     #
                   </th>
                   {Array.from({ length: maxCols }).map((_, cIdx) => (
                     <th
                       key={cIdx}
-                      className="min-w-[96px] border-b border-r border-slate-300 bg-slate-100 px-2.5 py-1.5 text-center font-semibold text-slate-600"
+                      className="relative border-b border-r border-slate-300 bg-slate-100 px-1 py-1 text-center font-semibold text-slate-600 select-none"
                     >
                       {toExcelColLetter(cIdx)}
+                      <span
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          startColResize(cIdx, e.clientX);
+                        }}
+                        className="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-blue-400/50"
+                        title="Drag to resize column"
+                      />
                     </th>
                   ))}
                 </tr>
               </thead>
               <tbody>
                 {gridRows.map((row, rIdx) => (
-                  <tr key={rIdx} className="hover:bg-blue-50/20">
-                    <td className="sticky left-0 z-10 border-b border-r border-slate-300 bg-slate-100 px-2 py-1.5 text-center text-[11px] font-medium text-slate-500">
+                  <tr
+                    key={rIdx}
+                    style={{ height: `${getRowHeight(rIdx)}px` }}
+                    className="hover:bg-blue-50/20"
+                  >
+                    <td className="relative sticky left-0 z-10 border-b border-r border-slate-300 bg-slate-100 px-1 py-1 text-center text-[11px] font-medium text-slate-500 select-none">
                       {rIdx + 1}
+                      <span
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          startRowResize(rIdx, e.clientY);
+                        }}
+                        className="absolute left-0 right-0 bottom-0 h-1.5 cursor-row-resize hover:bg-blue-400/50"
+                        title="Drag to resize row"
+                      />
                     </td>
                     {Array.from({ length: maxCols }).map((_, cIdx) => {
                       const key = `${rIdx}:${cIdx}`;
@@ -316,24 +490,101 @@ export const ClientTimesheetPage: React.FC = () => {
                       const span = spanMap.get(key);
                       const cellRef = `${toExcelColLetter(cIdx)}${rIdx + 1}`;
                       const formula = formulas[cellRef];
-                      const rawVal = row[cIdx] ?? '';
-                      const isHeaderLike = rIdx === 0 || Boolean(span);
+                      const cs = cellStyles[cellRef];
+                      const dropdownOpts = dataValidations[cellRef];
+                      const evaluated = formula
+                        ? evaluateExcelSumFormula(formula, gridRows, formulas)
+                        : null;
+                      const rawVal = evaluated !== null ? evaluated : row[cIdx] ?? '';
+                      const isTitleOrMerged = rIdx === 0 || Boolean(span);
+                      const isStatic = Boolean(formula) || isTitleOrMerged;
+
+                      const inlineStyle: React.CSSProperties = {
+                        ...(cs?.bg ? { backgroundColor: cs.bg } : {}),
+                        ...(cs?.color ? { color: cs.color } : {}),
+                        ...(cs?.bold ? { fontWeight: 600 } : {}),
+                        ...(cs?.italic ? { fontStyle: 'italic' } : {}),
+                        ...(cs?.fontSize ? { fontSize: `${cs.fontSize}px` } : {}),
+                        ...(cs?.align
+                          ? { textAlign: cs.align as React.CSSProperties['textAlign'] }
+                          : {}),
+                        ...(cs?.borders?.top ? { borderTop: cs.borders.top } : {}),
+                        ...(cs?.borders?.right ? { borderRight: cs.borders.right } : {}),
+                        ...(cs?.borders?.bottom ? { borderBottom: cs.borders.bottom } : {}),
+                        ...(cs?.borders?.left ? { borderLeft: cs.borders.left } : {}),
+                      };
+
+                      if (isStatic) {
+                        return (
+                          <td
+                            key={cIdx}
+                            colSpan={span?.colSpan}
+                            rowSpan={span?.rowSpan}
+                            title={
+                              formula ? `Formula: =${formula}` : String(rawVal || '')
+                            }
+                            style={inlineStyle}
+                            className={`border-b border-r border-slate-200 px-1.5 py-1 ${
+                              cs?.wrapText ? 'whitespace-normal' : 'whitespace-nowrap overflow-hidden text-ellipsis'
+                            } ${
+                              !cs?.bg && formula
+                                ? 'bg-emerald-50/50 font-medium text-emerald-900'
+                                : !cs?.bg && isTitleOrMerged
+                                  ? 'bg-slate-50/80 font-semibold text-slate-900'
+                                  : !cs?.color
+                                    ? 'text-slate-800'
+                                    : ''
+                            }`}
+                          >
+                            {String(rawVal)}
+                          </td>
+                        );
+                      }
 
                       return (
                         <td
                           key={cIdx}
-                          colSpan={span?.colSpan}
-                          rowSpan={span?.rowSpan}
-                          title={formula ? `Formula: =${formula}` : undefined}
-                          className={`border-b border-r border-slate-200 px-2.5 py-1.5 whitespace-nowrap ${
-                            formula
-                              ? 'bg-emerald-50/50 font-medium text-emerald-900'
-                              : isHeaderLike
-                                ? 'bg-slate-50/80 font-semibold text-slate-900'
-                                : 'text-slate-800'
-                          }`}
+                          style={inlineStyle}
+                          title={String(rawVal || '')}
+                          className="border-b border-r border-slate-200 p-0.5"
                         >
-                          {String(rawVal)}
+                          {dropdownOpts && dropdownOpts.length > 0 ? (
+                            <select
+                              data-excel-cell={`${rIdx}:${cIdx}`}
+                              value={String(rawVal)}
+                              onChange={(e) =>
+                                handleUpdatePreviewCell(rIdx, cIdx, e.target.value)
+                              }
+                              onKeyDown={(e) => handleCellKeyDown(e, rIdx, cIdx)}
+                              className="h-full w-full rounded border border-transparent bg-transparent px-1 text-xs text-slate-900 focus:border-blue-600 focus:bg-white focus:outline-none"
+                            >
+                              <option value="">--</option>
+                              {dropdownOpts.map((opt) => (
+                                <option key={opt} value={opt}>
+                                  {opt}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <input
+                              data-excel-cell={`${rIdx}:${cIdx}`}
+                              type="text"
+                              value={String(rawVal)}
+                              onChange={(e) =>
+                                handleUpdatePreviewCell(rIdx, cIdx, e.target.value)
+                              }
+                              onKeyDown={(e) => handleCellKeyDown(e, rIdx, cIdx)}
+                              style={{
+                                ...(cs?.color ? { color: cs.color } : {}),
+                                ...(cs?.bold ? { fontWeight: 600 } : {}),
+                                ...(cs?.fontSize ? { fontSize: `${cs.fontSize}px` } : {}),
+                                ...(cs?.align
+                                  ? { textAlign: cs.align as React.CSSProperties['textAlign'] }
+                                  : {}),
+                              }}
+                              className="h-full w-full rounded border border-transparent bg-transparent px-1 text-xs focus:border-blue-600 focus:bg-white focus:text-slate-900 focus:outline-none"
+                            />
+                          )}
                         </td>
                       );
                     })}

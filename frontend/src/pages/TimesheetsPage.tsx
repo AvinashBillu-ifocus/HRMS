@@ -42,6 +42,7 @@ import {
 import { TimesheetCalendarGrid } from '../components/timesheets/TimesheetCalendarGrid';
 import { EmployeeProfileDrawer } from '../components/employees/EmployeeProfileDrawer';
 import { exportTimesheetsToXlsx } from '../utils/timesheetExcel';
+import { evaluateExcelSumFormula } from '../utils/excelFormulaEval';
 
 type FormatTabKey = 'ALL' | 'Normal' | 'Client' | 'Both';
 type DraftDeliveryStatus = 'Sent' | 'Not Sent' | 'Failed';
@@ -1386,6 +1387,7 @@ export const TimesheetsPage: React.FC = () => {
             );
             const merges = sheet.merges ?? [];
             const formulas = sheet.formulas ?? {};
+            const cellStyles = sheet.cellStyles ?? {};
             const skipCell = new Set<string>();
             const spanMap = new Map<string, { colSpan: number; rowSpan: number }>();
             for (const m of merges) {
@@ -1401,16 +1403,22 @@ export const TimesheetsPage: React.FC = () => {
 
             return (
               <div className="overflow-x-auto rounded border border-neutral-300">
-                <table className="border-collapse text-xs">
+                <table className="table-fixed border-collapse text-xs">
+                  <colgroup>
+                    <col className="w-10" />
+                    {Array.from({ length: maxCols }).map((_, cIdx) => (
+                      <col key={cIdx} className={cIdx < 4 ? 'w-[88px]' : 'w-[58px]'} />
+                    ))}
+                  </colgroup>
                   <thead>
-                    <tr className="bg-neutral-100 text-[11px] font-semibold text-neutral-600">
-                      <th className="sticky left-0 z-10 w-10 border-b border-r border-neutral-300 bg-neutral-200 px-2 py-1.5 text-center">
+                    <tr className="h-7 bg-neutral-100 text-[11px] font-semibold text-neutral-600">
+                      <th className="sticky left-0 z-10 border-b border-r border-neutral-300 bg-neutral-200 px-1 py-1 text-center">
                         #
                       </th>
                       {Array.from({ length: maxCols }).map((_, cIdx) => (
                         <th
                           key={cIdx}
-                          className="min-w-[96px] border-b border-r border-neutral-300 bg-neutral-100 px-2.5 py-1.5 text-center"
+                          className="border-b border-r border-neutral-300 bg-neutral-100 px-1 py-1 text-center"
                         >
                           {toExcelColLetter(cIdx)}
                         </th>
@@ -1419,8 +1427,8 @@ export const TimesheetsPage: React.FC = () => {
                   </thead>
                   <tbody>
                     {grid.map((row, rIdx) => (
-                      <tr key={rIdx} className="hover:bg-blue-50/20">
-                        <td className="sticky left-0 z-10 border-b border-r border-neutral-300 bg-neutral-100 px-2 py-1.5 text-center text-[11px] font-medium text-neutral-500">
+                      <tr key={rIdx} className="h-8 hover:bg-blue-50/20">
+                        <td className="sticky left-0 z-10 border-b border-r border-neutral-300 bg-neutral-100 px-1 py-1 text-center text-[11px] font-medium text-neutral-500">
                           {rIdx + 1}
                         </td>
                         {Array.from({ length: maxCols }).map((_, cIdx) => {
@@ -1429,11 +1437,25 @@ export const TimesheetsPage: React.FC = () => {
                           const span = spanMap.get(key);
                           const cellRef = `${toExcelColLetter(cIdx)}${rIdx + 1}`;
                           const formula = formulas[cellRef];
-                          const val = row[cIdx] ?? '';
+                          const cs = cellStyles[cellRef];
+                          const evaluated = formula
+                            ? evaluateExcelSumFormula(formula, grid, formulas)
+                            : null;
+                          const val = evaluated !== null ? evaluated : row[cIdx] ?? '';
                           const baseVal = baseRows[rIdx]?.[cIdx] ?? '';
                           const isTitleOrMerged = rIdx === 0 || Boolean(span);
                           const isReadOnlyStatic =
                             !isClientEditable || Boolean(formula) || isTitleOrMerged;
+
+                          const inlineStyle: React.CSSProperties | undefined = cs
+                            ? {
+                                backgroundColor: cs.bg,
+                                color: cs.color,
+                                fontWeight: cs.bold ? 600 : undefined,
+                                textAlign:
+                                  (cs.align as React.CSSProperties['textAlign']) || undefined,
+                              }
+                            : undefined;
 
                           if (isReadOnlyStatic) {
                             return (
@@ -1441,13 +1463,16 @@ export const TimesheetsPage: React.FC = () => {
                                 key={cIdx}
                                 colSpan={span?.colSpan}
                                 rowSpan={span?.rowSpan}
-                                title={formula ? `Formula: =${formula}` : undefined}
-                                className={`border-b border-r border-neutral-200 px-2.5 py-1.5 whitespace-nowrap ${
-                                  formula
+                                title={formula ? `Formula: =${formula}` : String(val || '')}
+                                style={inlineStyle}
+                                className={`border-b border-r border-neutral-200 px-1.5 py-1 whitespace-nowrap overflow-hidden text-ellipsis ${
+                                  !cs?.bg && formula
                                     ? 'bg-emerald-50/50 font-medium text-emerald-900'
-                                    : isTitleOrMerged
+                                    : !cs?.bg && isTitleOrMerged
                                       ? 'bg-neutral-50 font-semibold text-neutral-900'
-                                      : 'text-neutral-800'
+                                      : !cs?.color
+                                        ? 'text-neutral-800'
+                                        : ''
                                 }`}
                               >
                                 {String(val)}
@@ -1458,6 +1483,8 @@ export const TimesheetsPage: React.FC = () => {
                           return (
                             <td
                               key={cIdx}
+                              style={inlineStyle}
+                              title={String(val || '')}
                               className="border-b border-r border-neutral-200 p-0.5 bg-white"
                             >
                               <input
@@ -1467,7 +1494,18 @@ export const TimesheetsPage: React.FC = () => {
                                 onChange={(e) =>
                                   handleUpdateClientGridCell(rIdx, cIdx, e.target.value)
                                 }
-                                className="w-full min-w-[88px] rounded border border-transparent bg-transparent px-2 py-1 text-xs text-neutral-900 focus:border-blue-600 focus:bg-white focus:outline-none"
+                                style={
+                                  cs?.color || cs?.align
+                                    ? {
+                                        color: cs.color,
+                                        fontWeight: cs.bold ? 600 : undefined,
+                                        textAlign:
+                                          (cs.align as React.CSSProperties['textAlign']) ||
+                                          undefined,
+                                      }
+                                    : undefined
+                                }
+                                className="h-7 w-full rounded border border-transparent bg-transparent px-1 text-xs text-neutral-900 focus:border-blue-600 focus:bg-white focus:outline-none"
                               />
                             </td>
                           );
