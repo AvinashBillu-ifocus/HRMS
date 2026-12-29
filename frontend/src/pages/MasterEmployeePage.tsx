@@ -1,4 +1,5 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
   Bell,
@@ -10,7 +11,9 @@ import {
   History,
   LogOut,
   Pencil,
+  Plus,
   Search,
+  SlidersHorizontal,
   Upload,
   X,
 } from 'lucide-react';
@@ -24,6 +27,7 @@ import type {
 import {
   formatDate,
   formatDateTime,
+  formatINR,
   getFullName,
   isBirthdayTomorrow,
 } from '../utils/formatters';
@@ -32,20 +36,86 @@ import { ColumnSelector, type ColumnOption } from '../components/ui/ColumnSelect
 import { Pagination } from '../components/ui/Pagination';
 import { ActionMenu } from '../components/ui/ActionMenu';
 import { Drawer } from '../components/ui/Drawer';
-import { EmployeeProfileDrawer } from '../components/employees/EmployeeProfileDrawer';
+import { EmployeeMasterDetailView } from '../components/employees/EmployeeMasterDetailView';
+import { AlertButton } from '../components/ui/AlertButton';
+import { AddEmployeeDialog } from '../components/employees/AddEmployeeDialog';
 import { HistoryDrawer } from '../components/ui/HistoryDrawer';
 import { generateOfferLetterPdf } from '../services/pdfService';
 
 const COLUMNS: ColumnOption[] = [
-  { key: 'employeeId', label: 'Employee ID', required: true },
-  { key: 'name', label: 'Employee Name', required: true },
-  { key: 'designation', label: 'Designation' },
-  { key: 'department', label: 'Department' },
-  { key: 'contact', label: 'Email & Phone' },
-  { key: 'dateOfJoining', label: 'Date of Joining' },
-  { key: 'employmentStatus', label: 'Employment Status' },
+  { key: 'employeeId', label: 'Emp ID', required: true },
+  { key: 'name', label: 'Emp Name', required: true },
+  { key: 'employmentStatus', label: 'Status', required: true },
+  { key: 'clientName', label: 'Client / Cost Center', required: true },
+  { key: 'designation', label: 'Job Title', required: true },
+  { key: 'department', label: 'Division', required: true },
+  { key: 'dateOfJoining', label: 'DOJ', required: true },
+  { key: 'email', label: 'Email', required: true },
+  { key: 'phone', label: 'Mobile Number', required: true },
+  { key: 'billable', label: 'Billable', required: true },
+  { key: 'workLocation', label: 'Place', required: true },
+  { key: 'poNumber', label: 'PO Number' },
+  { key: 'reportingManager', label: 'Reporting Manager' },
+  { key: 'annualCtc', label: 'Annual CTC' },
+  { key: 'monthlyGross', label: 'Monthly Gross' },
+  { key: 'gender', label: 'Gender' },
+  { key: 'dateOfBirth', label: 'DOB' },
+  { key: 'fatherName', label: 'Father Name' },
+  { key: 'panNumber', label: 'PAN Number' },
+  { key: 'bankName', label: 'Bank Name' },
+  { key: 'city', label: 'City' },
+  { key: 'state', label: 'State' },
+  { key: 'employmentType', label: 'Employment Type' },
   { key: 'actions', label: 'Actions', required: true },
 ];
+
+const NON_BILLABLE_CLIENTS = new Set([
+  'Business Manager',
+  'Corporate Office',
+  'Management',
+  'Recruitment',
+  'Sales & Marketing',
+  'TestServ',
+  'QwikHire',
+]);
+
+const getBillableLabel = (emp: MasterEmployee): 'Yes' | 'No' =>
+  emp.department === 'Staffing' ||
+  (Boolean(emp.clientName) && !NON_BILLABLE_CLIENTS.has(emp.clientName!))
+    ? 'Yes'
+    : 'No';
+
+interface EmployeeFilterValues {
+  status: string;
+  gender: string;
+  actions: 'All' | 'Resignations' | 'Change Requests' | 'Birthdays';
+  client: string;
+  billable: string;
+  ctcMin: string;
+  ctcMax: string;
+  division: string;
+  location: string;
+  designation: string;
+  reportingManager: string;
+  joinedFrom: string;
+  joinedTo: string;
+}
+
+const DEFAULT_FILTERS: EmployeeFilterValues = {
+  status: 'All',
+  gender: 'All',
+  actions: 'All',
+  client: 'All',
+  billable: 'All',
+  ctcMin: '',
+  ctcMax: '',
+  division: 'All',
+  location: 'All',
+  designation: 'All',
+  reportingManager: 'All',
+  joinedFrom: '',
+  joinedTo: '',
+};
 
 export const MasterEmployeePage: React.FC = () => {
   const {
@@ -58,15 +128,34 @@ export const MasterEmployeePage: React.FC = () => {
     pushToast,
   } = useHRMS();
 
+  const [addingEmployee, setAddingEmployee] = useState(false);
   const [search, setSearch] = useState('');
-  const [departmentFilter, setDepartmentFilter] = useState('All');
-  const [statusFilter, setStatusFilter] = useState('All');
-  const [actionsFilter, setActionsFilter] = useState<'All' | 'Resignations' | 'Change Requests' | 'Birthdays'>('All');
-  const [visibleColumns, setVisibleColumns] = useState<string[]>(COLUMNS.map((c) => c.key));
+  const [filters, setFilters] = useState<EmployeeFilterValues>(DEFAULT_FILTERS);
+  const [draftFilters, setDraftFilters] = useState<EmployeeFilterValues>(DEFAULT_FILTERS);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [filterSearch, setFilterSearch] = useState('');
+  const filtersRef = useRef<HTMLDivElement>(null);
+  const [visibleColumns, setVisibleColumns] = useState<string[]>(
+    COLUMNS.filter((c) => c.required).map((c) => c.key),
+  );
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
 
-  const [profileEmployeeId, setProfileEmployeeId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!filtersOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (filtersRef.current && !filtersRef.current.contains(e.target as Node)) {
+        setFiltersOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [filtersOpen]);
+
+  const navigate = useNavigate();
+  const leaveProfileId = useLocation().state?.leaveProfileId as string | undefined;
+  const [selectedProfileId, setProfileEmployeeId] = useState<string | null>(null);
+  const profileEmployeeId = selectedProfileId ?? leaveProfileId;
   const [birthdayEmployee, setBirthdayEmployee] = useState<MasterEmployee | null>(null);
   const [activeChangeRequest, setActiveChangeRequest] = useState<EmployeeChangeRequest | null>(null);
   const [resignationEmployee, setResignationEmployee] = useState<MasterEmployee | null>(null);
@@ -334,41 +423,125 @@ export const MasterEmployeePage: React.FC = () => {
     pushToast('success', 'Document Downloaded', `${doc.name} downloaded.`);
   };
 
-  const departments = useMemo(() => {
-    const unique = new Set(state.masterEmployees.map((e) => e.department));
-    return Array.from(unique).sort();
+  const filterOptions = useMemo(() => {
+    const uniq = (vals: (string | undefined)[]) =>
+      Array.from(new Set(vals.map((v) => (v || '').trim()).filter(Boolean))).sort();
+    return {
+      statuses: uniq(state.masterEmployees.map((e) => e.employmentStatus)),
+      genders: uniq(state.masterEmployees.map((e) => e.gender)),
+      clients: uniq(state.masterEmployees.map((e) => e.clientName)),
+      divisions: uniq(state.masterEmployees.map((e) => e.department)),
+      locations: uniq(state.masterEmployees.map((e) => e.workLocation)),
+      designations: uniq(state.masterEmployees.map((e) => e.designation)),
+      reportingManagers: uniq(state.masterEmployees.map((e) => e.reportingManager)),
+    };
   }, [state.masterEmployees]);
+
+  const activeFilterCount = useMemo(() => {
+    let count = 0;
+    if (filters.status !== 'All') count += 1;
+    if (filters.gender !== 'All') count += 1;
+    if (filters.actions !== 'All') count += 1;
+    if (filters.client !== 'All') count += 1;
+    if (filters.billable !== 'All') count += 1;
+    if (filters.ctcMin.trim() || filters.ctcMax.trim()) count += 1;
+    if (filters.division !== 'All') count += 1;
+    if (filters.location !== 'All') count += 1;
+    if (filters.designation !== 'All') count += 1;
+    if (filters.reportingManager !== 'All') count += 1;
+    if (filters.joinedFrom || filters.joinedTo) count += 1;
+    return count;
+  }, [filters]);
+
+  const alerts = useMemo(() => {
+    const groups = {
+      Resignations: new Set<string>(),
+      'Change Requests': new Set<string>(),
+      Birthdays: new Set<string>(),
+    };
+    for (const employee of state.masterEmployees) {
+      if (employee.resignation) groups.Resignations.add(employee.id);
+      if (getPendingChangeRequestForEmployee(employee.employeeId)) groups['Change Requests'].add(employee.id);
+      if (isBirthdayTomorrow(employee.dateOfBirth)) groups.Birthdays.add(employee.id);
+    }
+    return groups;
+  }, [state.masterEmployees, getPendingChangeRequestForEmployee]);
+
+  useEffect(() => {
+    if (filters.actions !== 'All' && !alerts[filters.actions].size) {
+      setFilters((current) => ({ ...current, actions: 'All' }));
+      setPage(1);
+    }
+  }, [alerts, filters.actions]);
 
   const filteredEmployees = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return state.masterEmployees.filter((e) => {
-      const fullName = getFullName(e).toLowerCase();
-      const matchesSearch =
-        !q ||
-        e.employeeId.toLowerCase().includes(q) ||
-        fullName.includes(q) ||
-        e.designation.toLowerCase().includes(q) ||
-        e.department.toLowerCase().includes(q) ||
-        e.email.toLowerCase().includes(q) ||
-        e.phone.toLowerCase().includes(q);
-      const matchesDept = departmentFilter === 'All' || e.department === departmentFilter;
-      const matchesStatus = statusFilter === 'All' || e.employmentStatus === statusFilter;
-      const matchesActions =
-        actionsFilter === 'All' ||
-        (actionsFilter === 'Resignations' && Boolean(e.resignation)) ||
-        (actionsFilter === 'Change Requests' && Boolean(getPendingChangeRequestForEmployee(e.employeeId))) ||
-        (actionsFilter === 'Birthdays' && isBirthdayTomorrow(e.dateOfBirth));
-      return matchesSearch && matchesDept && matchesStatus && matchesActions;
-    }).sort((a, b) => {
-      const hasAlert = (emp: MasterEmployee) =>
-        isBirthdayTomorrow(emp.dateOfBirth) ||
-        Boolean(getPendingChangeRequestForEmployee(emp.employeeId)) ||
-        Boolean(emp.resignation);
-      const aAlert = hasAlert(a) ? 0 : 1;
-      const bAlert = hasAlert(b) ? 0 : 1;
-      return aAlert - bAlert;
-    });
-  }, [state.masterEmployees, search, departmentFilter, statusFilter, actionsFilter, getPendingChangeRequestForEmployee]);
+    const minCtc = filters.ctcMin.trim() ? Number(filters.ctcMin) : null;
+    const maxCtc = filters.ctcMax.trim() ? Number(filters.ctcMax) : null;
+
+    return state.masterEmployees
+      .filter((e) => {
+        const fullName = getFullName(e).toLowerCase();
+        const matchesSearch =
+          !q ||
+          e.employeeId.toLowerCase().includes(q) ||
+          fullName.includes(q) ||
+          e.designation.toLowerCase().includes(q) ||
+          e.department.toLowerCase().includes(q) ||
+          (e.clientName || '').toLowerCase().includes(q) ||
+          e.email.toLowerCase().includes(q) ||
+          e.phone.toLowerCase().includes(q) ||
+          (e.workLocation || '').toLowerCase().includes(q);
+        const matchesStatus = filters.status === 'All' || e.employmentStatus === filters.status;
+        const matchesGender = filters.gender === 'All' || e.gender === filters.gender;
+        const matchesActions = filters.actions === 'All' || alerts[filters.actions].has(e.id);
+        const matchesClient =
+          filters.client === 'All' || (e.clientName || '') === filters.client;
+        const matchesBillable =
+          filters.billable === 'All' || getBillableLabel(e) === filters.billable;
+        const matchesCtc =
+          (minCtc === null || Number.isNaN(minCtc) || e.annualCtc >= minCtc) &&
+          (maxCtc === null || Number.isNaN(maxCtc) || e.annualCtc <= maxCtc);
+        const matchesDivision =
+          filters.division === 'All' || e.department === filters.division;
+        const matchesLocation =
+          filters.location === 'All' || e.workLocation === filters.location;
+        const matchesDesignation =
+          filters.designation === 'All' || e.designation === filters.designation;
+        const matchesManager =
+          filters.reportingManager === 'All' ||
+          e.reportingManager === filters.reportingManager;
+        const matchesJoinedFrom =
+          !filters.joinedFrom || (e.dateOfJoining && e.dateOfJoining >= filters.joinedFrom);
+        const matchesJoinedTo =
+          !filters.joinedTo || (e.dateOfJoining && e.dateOfJoining <= filters.joinedTo);
+
+        return (
+          matchesSearch &&
+          matchesStatus &&
+          matchesGender &&
+          matchesActions &&
+          matchesClient &&
+          matchesBillable &&
+          matchesCtc &&
+          matchesDivision &&
+          matchesLocation &&
+          matchesDesignation &&
+          matchesManager &&
+          matchesJoinedFrom &&
+          matchesJoinedTo
+        );
+      })
+      .sort((a, b) => {
+        const hasAlert = (emp: MasterEmployee) => Object.values(alerts).some((group) => group.has(emp.id));
+        const getSortRank = (emp: MasterEmployee) => {
+          if (hasAlert(emp)) return 0;
+          if (emp.employmentStatus === 'Inactive') return 2;
+          return 1;
+        };
+        return getSortRank(a) - getSortRank(b);
+      });
+  }, [state.masterEmployees, search, filters, alerts]);
 
   const totalPages = Math.max(1, Math.ceil(filteredEmployees.length / pageSize));
   const safePage = Math.min(page, totalPages);
@@ -392,14 +565,29 @@ export const MasterEmployeePage: React.FC = () => {
     exportToCsv(
       'master_employees.csv',
       [
-        { key: 'employeeId', label: 'Employee ID', getValue: (r) => r.employeeId },
-        { key: 'name', label: 'Employee Name', getValue: (r) => getFullName(r) },
-        { key: 'designation', label: 'Designation', getValue: (r) => r.designation },
-        { key: 'department', label: 'Department', getValue: (r) => r.department },
+        { key: 'employeeId', label: 'Emp ID', getValue: (r) => r.employeeId },
+        { key: 'name', label: 'Emp Name', getValue: (r) => getFullName(r) },
+        { key: 'employmentStatus', label: 'Status', getValue: (r) => r.employmentStatus },
+        { key: 'clientName', label: 'Client / Cost Center', getValue: (r) => r.clientName || '' },
+        { key: 'designation', label: 'Job Title', getValue: (r) => r.designation },
+        { key: 'department', label: 'Division', getValue: (r) => r.department },
+        { key: 'dateOfJoining', label: 'DOJ', getValue: (r) => r.dateOfJoining },
         { key: 'email', label: 'Email', getValue: (r) => r.email },
-        { key: 'phone', label: 'Phone', getValue: (r) => r.phone },
-        { key: 'dateOfJoining', label: 'Date of Joining', getValue: (r) => r.dateOfJoining },
-        { key: 'employmentStatus', label: 'Employment Status', getValue: (r) => r.employmentStatus },
+        { key: 'phone', label: 'Mobile Number', getValue: (r) => r.phone },
+        { key: 'billable', label: 'Billable', getValue: (r) => getBillableLabel(r) },
+        { key: 'workLocation', label: 'Place', getValue: (r) => r.workLocation || r.city },
+        { key: 'poNumber', label: 'PO Number', getValue: (r) => r.poNumber || '' },
+        { key: 'reportingManager', label: 'Reporting Manager', getValue: (r) => r.reportingManager },
+        { key: 'annualCtc', label: 'Annual CTC', getValue: (r) => r.annualCtc },
+        { key: 'monthlyGross', label: 'Monthly Gross', getValue: (r) => r.monthlyGross },
+        { key: 'gender', label: 'Gender', getValue: (r) => r.gender },
+        { key: 'dateOfBirth', label: 'DOB', getValue: (r) => r.dateOfBirth },
+        { key: 'fatherName', label: 'Father Name', getValue: (r) => r.fatherName },
+        { key: 'panNumber', label: 'PAN Number', getValue: (r) => r.panNumber },
+        { key: 'bankName', label: 'Bank Name', getValue: (r) => r.bankName },
+        { key: 'city', label: 'City', getValue: (r) => r.city },
+        { key: 'state', label: 'State', getValue: (r) => r.state },
+        { key: 'employmentType', label: 'Employment Type', getValue: (r) => r.employmentType },
       ],
       filteredEmployees,
     );
@@ -415,12 +603,53 @@ export const MasterEmployeePage: React.FC = () => {
   );
 
   return (
-    <div className="mx-auto max-w-[1400px] space-y-4">
+    <>
+      {profileEmployee ? (
+        <EmployeeMasterDetailView
+          employee={profileEmployee}
+          onBack={() => leaveProfileId ? navigate(-1) : setProfileEmployeeId(null)}
+          onEdit={(emp) => openEditEmployee(emp)}
+          onOpenDocuments={(emp) => setDocsEmployeeId(emp.id)}
+          onOpenHistory={(emp) => setHistoryEmployeeId(emp.id)}
+        />
+      ) : (
+        <div className="mx-auto max-w-[1400px] space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-lg font-semibold text-neutral-950 tracking-tight">
           Master Employee
         </h1>
+        <div className="flex flex-wrap items-center gap-2">
+          {(Object.keys(alerts) as (keyof typeof alerts)[]).map((action) => (
+            <AlertButton
+              key={action}
+              label={action}
+              count={alerts[action].size}
+              icon={action === 'Resignations' ? LogOut : action === 'Birthdays' ? Cake : AlertCircle}
+              iconClassName={action === 'Birthdays' ? 'text-blue-600' : 'text-red-600'}
+              active={filters.actions === action}
+              onClick={() => {
+                setSearch('');
+                setFilters({ ...DEFAULT_FILTERS, actions: filters.actions === action ? 'All' : action });
+                setPage(1);
+              }}
+            />
+          ))}
+          <button type="button" onClick={() => setAddingEmployee(true)}
+            className="inline-flex items-center gap-1.5 rounded bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700">
+            <Plus className="size-3.5" /> Add Employee
+          </button>
+        </div>
       </div>
+
+      {addingEmployee && <AddEmployeeDialog
+        onClose={() => setAddingEmployee(false)}
+        onSaved={() => {
+          setAddingEmployee(false);
+          setSearch('');
+          setFilters(DEFAULT_FILTERS);
+          setPage(1);
+        }}
+      />}
 
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-md border border-neutral-200 bg-white px-3 py-2.5">
@@ -434,57 +663,392 @@ export const MasterEmployeePage: React.FC = () => {
                 setSearch(e.target.value);
                 setPage(1);
               }}
-              placeholder="Search ID, name, role, email..."
+              placeholder="Search ID, name, client, role, email..."
               className="w-full rounded border border-neutral-300 bg-white pl-8 pr-2.5 py-1.5 text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-blue-600 focus:outline-none"
             />
           </div>
 
-          <select
-            value={departmentFilter}
-            onChange={(e) => {
-              setDepartmentFilter(e.target.value);
-              setPage(1);
-            }}
-            aria-label="Filter by department"
-            className="rounded border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-800 focus:border-blue-600 focus:outline-none"
-          >
-            <option value="All">All Departments</option>
-            {departments.map((d) => (
-              <option key={d} value={d}>
-                {d}
-              </option>
-            ))}
-          </select>
+          {/* Filters Popover */}
+          <div className="relative" ref={filtersRef}>
+            <button
+              type="button"
+              onClick={() => {
+                if (!filtersOpen) {
+                  setDraftFilters(filters);
+                  setFilterSearch('');
+                }
+                setFiltersOpen((v) => !v);
+              }}
+              className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                activeFilterCount > 0
+                  ? 'border-blue-600 bg-blue-50 text-blue-700'
+                  : 'border-neutral-300 bg-white text-neutral-800 hover:bg-neutral-50'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              Filters
+              {activeFilterCount > 0 && (
+                <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-blue-600 px-1 text-[10px] font-semibold text-white">
+                  {activeFilterCount}
+                </span>
+              )}
+            </button>
 
-          <select
-            value={statusFilter}
-            onChange={(e) => {
-              setStatusFilter(e.target.value);
-              setPage(1);
-            }}
-            aria-label="Filter by employment status"
-            className="rounded border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-800 focus:border-blue-600 focus:outline-none"
-          >
-            <option value="All">All Statuses</option>
-            <option value="Active">Active</option>
-            <option value="On Notice">On Notice</option>
-            <option value="Inactive">Inactive</option>
-          </select>
+            {filtersOpen && (() => {
+              const fq = filterSearch.trim().toLowerCase();
+              const showField = (label: string) => !fq || label.toLowerCase().includes(fq);
+              const showEmployeeGroup =
+                showField('Status') || showField('Gender') || showField('Actions');
+              const showClientGroup =
+                showField('Client') || showField('Billable') || showField('Annual CTC');
+              const showOrgGroup =
+                showField('Division') ||
+                showField('Location') ||
+                showField('Job Title') ||
+                showField('Reporting manager');
+              const showDatesGroup = showField('Joined');
 
-          <select
-            value={actionsFilter}
-            onChange={(e) => {
-              setActionsFilter(e.target.value as 'All' | 'Resignations' | 'Change Requests' | 'Birthdays');
-              setPage(1);
-            }}
-            aria-label="Filter by actions"
-            className="rounded border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-800 focus:border-blue-600 focus:outline-none"
-          >
-            <option value="All">All Actions</option>
-            <option value="Resignations">Resignations</option>
-            <option value="Change Requests">Change Requests</option>
-            <option value="Birthdays">Birthdays</option>
-          </select>
+              return (
+                <div className="absolute left-0 mt-1.5 z-40 w-[520px] max-w-[92vw] rounded-lg border border-neutral-200 bg-white shadow-xl">
+                  <div className="flex items-center justify-between px-4 py-3 border-b border-neutral-100">
+                    <span className="text-sm font-semibold text-neutral-900">Filters</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDraftFilters(DEFAULT_FILTERS);
+                        setFilters(DEFAULT_FILTERS);
+                        setPage(1);
+                      }}
+                      className="text-xs font-medium text-neutral-500 hover:text-neutral-900"
+                    >
+                      Clear all
+                    </button>
+                  </div>
+
+                  <div className="px-4 pt-3 pb-2">
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={filterSearch}
+                        onChange={(e) => setFilterSearch(e.target.value)}
+                        placeholder="Add filter: find a filter by name"
+                        className="w-full rounded-md border border-blue-500 bg-white pl-8 pr-3 py-1.5 text-xs text-neutral-900 placeholder:text-neutral-400 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="max-h-[380px] overflow-y-auto px-4 py-2 space-y-4">
+                    {showEmployeeGroup && (
+                      <div className="space-y-2.5">
+                        <div className="text-[11px] font-semibold uppercase tracking-wider text-neutral-500">
+                          EMPLOYEE
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          {showField('Status') && (
+                            <div>
+                              <label className="block text-xs font-medium text-neutral-700 mb-1">
+                                Status
+                              </label>
+                              <select
+                                value={draftFilters.status}
+                                onChange={(e) =>
+                                  setDraftFilters((p) => ({ ...p, status: e.target.value }))
+                                }
+                                className="w-full rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-800 focus:border-blue-600 focus:outline-none"
+                              >
+                                <option value="All">All</option>
+                                {filterOptions.statuses.map((s) => (
+                                  <option key={s} value={s}>
+                                    {s}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          )}
+                          {showField('Gender') && (
+                            <div>
+                              <label className="block text-xs font-medium text-neutral-700 mb-1">
+                                Gender
+                              </label>
+                              <select
+                                value={draftFilters.gender}
+                                onChange={(e) =>
+                                  setDraftFilters((p) => ({ ...p, gender: e.target.value }))
+                                }
+                                className="w-full rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-800 focus:border-blue-600 focus:outline-none"
+                              >
+                                <option value="All">All</option>
+                                {filterOptions.genders.map((g) => (
+                                  <option key={g} value={g}>
+                                    {g}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          )}
+                          {showField('Actions') && (
+                            <div>
+                              <label className="block text-xs font-medium text-neutral-700 mb-1">
+                                Actions
+                              </label>
+                              <select
+                                value={draftFilters.actions}
+                                onChange={(e) =>
+                                  setDraftFilters((p) => ({
+                                    ...p,
+                                    actions: e.target.value as EmployeeFilterValues['actions'],
+                                  }))
+                                }
+                                className="w-full rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-800 focus:border-blue-600 focus:outline-none"
+                              >
+                                <option value="All">All</option>
+                                <option value="Resignations">Resignations</option>
+                                <option value="Change Requests">Change Requests</option>
+                                <option value="Birthdays">Birthdays</option>
+                              </select>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {showClientGroup && (
+                      <div className="space-y-2.5 border-t border-neutral-100 pt-3">
+                        <div className="text-[11px] font-semibold uppercase tracking-wider text-neutral-500">
+                          CLIENT &amp; BILLING
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          {showField('Client') && (
+                            <div>
+                              <label className="block text-xs font-medium text-neutral-700 mb-1">
+                                Client
+                              </label>
+                              <select
+                                value={draftFilters.client}
+                                onChange={(e) =>
+                                  setDraftFilters((p) => ({ ...p, client: e.target.value }))
+                                }
+                                className="w-full rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-800 focus:border-blue-600 focus:outline-none"
+                              >
+                                <option value="All">All</option>
+                                {filterOptions.clients.map((c) => (
+                                  <option key={c} value={c}>
+                                    {c}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          )}
+                          {showField('Billable') && (
+                            <div>
+                              <label className="block text-xs font-medium text-neutral-700 mb-1">
+                                Billable
+                              </label>
+                              <select
+                                value={draftFilters.billable}
+                                onChange={(e) =>
+                                  setDraftFilters((p) => ({ ...p, billable: e.target.value }))
+                                }
+                                className="w-full rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-800 focus:border-blue-600 focus:outline-none"
+                              >
+                                <option value="All">All</option>
+                                <option value="Yes">Yes</option>
+                                <option value="No">No</option>
+                              </select>
+                            </div>
+                          )}
+                          {showField('Annual CTC') && (
+                            <div className="sm:col-span-2">
+                              <label className="block text-xs font-medium text-neutral-700 mb-1">
+                                Annual CTC
+                              </label>
+                              <div className="flex items-center gap-2">
+                                <input
+                                  type="number"
+                                  value={draftFilters.ctcMin}
+                                  onChange={(e) =>
+                                    setDraftFilters((p) => ({ ...p, ctcMin: e.target.value }))
+                                  }
+                                  placeholder="Min"
+                                  className="w-full rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-800 focus:border-blue-600 focus:outline-none"
+                                />
+                                <span className="text-neutral-400 text-xs">–</span>
+                                <input
+                                  type="number"
+                                  value={draftFilters.ctcMax}
+                                  onChange={(e) =>
+                                    setDraftFilters((p) => ({ ...p, ctcMax: e.target.value }))
+                                  }
+                                  placeholder="Max"
+                                  className="w-full rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-800 focus:border-blue-600 focus:outline-none"
+                                />
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {showOrgGroup && (
+                      <div className="space-y-2.5 border-t border-neutral-100 pt-3">
+                        <div className="text-[11px] font-semibold uppercase tracking-wider text-neutral-500">
+                          ORGANISATION
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          {showField('Division') && (
+                            <div>
+                              <label className="block text-xs font-medium text-neutral-700 mb-1">
+                                Division
+                              </label>
+                              <select
+                                value={draftFilters.division}
+                                onChange={(e) =>
+                                  setDraftFilters((p) => ({ ...p, division: e.target.value }))
+                                }
+                                className="w-full rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-800 focus:border-blue-600 focus:outline-none"
+                              >
+                                <option value="All">All</option>
+                                {filterOptions.divisions.map((d) => (
+                                  <option key={d} value={d}>
+                                    {d}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          )}
+                          {showField('Location') && (
+                            <div>
+                              <label className="block text-xs font-medium text-neutral-700 mb-1">
+                                Location
+                              </label>
+                              <select
+                                value={draftFilters.location}
+                                onChange={(e) =>
+                                  setDraftFilters((p) => ({ ...p, location: e.target.value }))
+                                }
+                                className="w-full rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-800 focus:border-blue-600 focus:outline-none"
+                              >
+                                <option value="All">All</option>
+                                {filterOptions.locations.map((loc) => (
+                                  <option key={loc} value={loc}>
+                                    {loc}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          )}
+                          {showField('Job Title') && (
+                            <div>
+                              <label className="block text-xs font-medium text-neutral-700 mb-1">
+                                Job Title
+                              </label>
+                              <select
+                                value={draftFilters.designation}
+                                onChange={(e) =>
+                                  setDraftFilters((p) => ({ ...p, designation: e.target.value }))
+                                }
+                                className="w-full rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-800 focus:border-blue-600 focus:outline-none"
+                              >
+                                <option value="All">All</option>
+                                {filterOptions.designations.map((des) => (
+                                  <option key={des} value={des}>
+                                    {des}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          )}
+                          {showField('Reporting manager') && (
+                            <div>
+                              <label className="block text-xs font-medium text-neutral-700 mb-1">
+                                Reporting manager
+                              </label>
+                              <select
+                                value={draftFilters.reportingManager}
+                                onChange={(e) =>
+                                  setDraftFilters((p) => ({
+                                    ...p,
+                                    reportingManager: e.target.value,
+                                  }))
+                                }
+                                className="w-full rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-800 focus:border-blue-600 focus:outline-none"
+                              >
+                                <option value="All">All</option>
+                                {filterOptions.reportingManagers.map((rm) => (
+                                  <option key={rm} value={rm}>
+                                    {rm}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {showDatesGroup && (
+                      <div className="space-y-2.5 border-t border-neutral-100 pt-3 pb-1">
+                        <div className="text-[11px] font-semibold uppercase tracking-wider text-neutral-500">
+                          DATES
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-neutral-700 mb-1">
+                            Joined
+                          </label>
+                          <div className="grid grid-cols-2 gap-2">
+                            <input
+                              type="date"
+                              value={draftFilters.joinedFrom}
+                              onChange={(e) =>
+                                setDraftFilters((p) => ({ ...p, joinedFrom: e.target.value }))
+                              }
+                              className="w-full rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-800 focus:border-blue-600 focus:outline-none"
+                            />
+                            <input
+                              type="date"
+                              value={draftFilters.joinedTo}
+                              onChange={(e) =>
+                                setDraftFilters((p) => ({ ...p, joinedTo: e.target.value }))
+                              }
+                              className="w-full rounded-md border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-800 focus:border-blue-600 focus:outline-none"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {!showEmployeeGroup && !showClientGroup && !showOrgGroup && !showDatesGroup && (
+                      <div className="py-6 text-center text-xs text-neutral-500">
+                        No matching filters found.
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-end gap-2 border-t border-neutral-200 bg-neutral-50 px-4 py-2.5 rounded-b-lg">
+                    <button
+                      type="button"
+                      onClick={() => setFiltersOpen(false)}
+                      className="rounded border border-neutral-300 bg-white px-3.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-100"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFilters(draftFilters);
+                        setPage(1);
+                        setFiltersOpen(false);
+                      }}
+                      className="rounded bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
+                    >
+                      Apply
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
         </div>
 
         <div className="flex items-center gap-2">
@@ -512,7 +1076,7 @@ export const MasterEmployeePage: React.FC = () => {
               <tr className="border-b border-neutral-200 bg-neutral-50 text-[11px] font-semibold uppercase tracking-wide text-neutral-600">
                 {showCol('employeeId') && (
                   <th className="sticky left-0 z-20 w-[130px] min-w-[130px] bg-neutral-50 px-3 py-2.5 whitespace-nowrap">
-                    Employee ID
+                    Emp ID
                   </th>
                 )}
                 {showCol('name') && (
@@ -521,23 +1085,71 @@ export const MasterEmployeePage: React.FC = () => {
                       showCol('employeeId') ? 'left-[130px]' : 'left-0'
                     }`}
                   >
-                    Employee Name
+                    Emp Name
                   </th>
                 )}
+                {showCol('employmentStatus') && (
+                  <th className="px-3 py-2.5 whitespace-nowrap">Status</th>
+                )}
+                {showCol('clientName') && (
+                  <th className="px-3 py-2.5 whitespace-nowrap">Client / Cost Center</th>
+                )}
                 {showCol('designation') && (
-                  <th className="px-3 py-2.5 whitespace-nowrap">Designation</th>
+                  <th className="px-3 py-2.5 whitespace-nowrap">Job Title</th>
                 )}
                 {showCol('department') && (
-                  <th className="px-3 py-2.5 whitespace-nowrap">Department</th>
-                )}
-                {showCol('contact') && (
-                  <th className="px-3 py-2.5 whitespace-nowrap">Email &amp; Phone</th>
+                  <th className="px-3 py-2.5 whitespace-nowrap">Division</th>
                 )}
                 {showCol('dateOfJoining') && (
-                  <th className="px-3 py-2.5 whitespace-nowrap">Date of Joining</th>
+                  <th className="px-3 py-2.5 whitespace-nowrap">DOJ</th>
                 )}
-                {showCol('employmentStatus') && (
-                  <th className="px-3 py-2.5 whitespace-nowrap">Employment Status</th>
+                {showCol('email') && (
+                  <th className="px-3 py-2.5 whitespace-nowrap">Email</th>
+                )}
+                {showCol('phone') && (
+                  <th className="px-3 py-2.5 whitespace-nowrap">Mobile Number</th>
+                )}
+                {showCol('billable') && (
+                  <th className="px-3 py-2.5 whitespace-nowrap">Billable</th>
+                )}
+                {showCol('workLocation') && (
+                  <th className="px-3 py-2.5 whitespace-nowrap">Place</th>
+                )}
+                {showCol('poNumber') && (
+                  <th className="px-3 py-2.5 whitespace-nowrap">PO Number</th>
+                )}
+                {showCol('reportingManager') && (
+                  <th className="px-3 py-2.5 whitespace-nowrap">Reporting Manager</th>
+                )}
+                {showCol('annualCtc') && (
+                  <th className="px-3 py-2.5 whitespace-nowrap">Annual CTC</th>
+                )}
+                {showCol('monthlyGross') && (
+                  <th className="px-3 py-2.5 whitespace-nowrap">Monthly Gross</th>
+                )}
+                {showCol('gender') && (
+                  <th className="px-3 py-2.5 whitespace-nowrap">Gender</th>
+                )}
+                {showCol('dateOfBirth') && (
+                  <th className="px-3 py-2.5 whitespace-nowrap">DOB</th>
+                )}
+                {showCol('fatherName') && (
+                  <th className="px-3 py-2.5 whitespace-nowrap">Father Name</th>
+                )}
+                {showCol('panNumber') && (
+                  <th className="px-3 py-2.5 whitespace-nowrap">PAN Number</th>
+                )}
+                {showCol('bankName') && (
+                  <th className="px-3 py-2.5 whitespace-nowrap">Bank Name</th>
+                )}
+                {showCol('city') && (
+                  <th className="px-3 py-2.5 whitespace-nowrap">City</th>
+                )}
+                {showCol('state') && (
+                  <th className="px-3 py-2.5 whitespace-nowrap">State</th>
+                )}
+                {showCol('employmentType') && (
+                  <th className="px-3 py-2.5 whitespace-nowrap">Employment Type</th>
                 )}
                 {showCol('actions') && (
                   <th className="sticky right-0 z-20 w-16 bg-neutral-50 px-3 py-2.5 text-right border-l border-neutral-200 shadow-[-2px_0_4px_-2px_rgba(0,0,0,0.06)]">
@@ -619,6 +1231,18 @@ export const MasterEmployeePage: React.FC = () => {
                           </div>
                         </td>
                       )}
+                      {showCol('employmentStatus') && (
+                        <td className="px-3 py-2.5 whitespace-nowrap">
+                          <span className="inline-flex items-center rounded border border-neutral-200 bg-neutral-50 px-2 py-0.5 text-[11px] font-medium text-neutral-800">
+                            {emp.employmentStatus}
+                          </span>
+                        </td>
+                      )}
+                      {showCol('clientName') && (
+                        <td className="px-3 py-2.5 text-neutral-800 whitespace-nowrap">
+                          {emp.clientName || '—'}
+                        </td>
+                      )}
                       {showCol('designation') && (
                         <td className="px-3 py-2.5 text-neutral-800 whitespace-nowrap">
                           {emp.designation}
@@ -629,22 +1253,97 @@ export const MasterEmployeePage: React.FC = () => {
                           {emp.department}
                         </td>
                       )}
-                      {showCol('contact') && (
-                        <td className="px-3 py-2.5 whitespace-nowrap">
-                          <div className="text-neutral-900">{emp.email}</div>
-                          <div className="text-[11px] text-neutral-500">{emp.phone}</div>
-                        </td>
-                      )}
                       {showCol('dateOfJoining') && (
                         <td className="px-3 py-2.5 text-neutral-800 whitespace-nowrap">
                           {formatDate(emp.dateOfJoining)}
                         </td>
                       )}
-                      {showCol('employmentStatus') && (
+                      {showCol('email') && (
+                        <td className="px-3 py-2.5 text-neutral-900 whitespace-nowrap">
+                          {emp.email}
+                        </td>
+                      )}
+                      {showCol('phone') && (
+                        <td className="px-3 py-2.5 text-neutral-800 whitespace-nowrap">
+                          {emp.phone}
+                        </td>
+                      )}
+                      {showCol('billable') && (
                         <td className="px-3 py-2.5 whitespace-nowrap">
-                          <span className="inline-flex items-center rounded border border-neutral-200 bg-neutral-50 px-2 py-0.5 text-[11px] font-medium text-neutral-800">
-                            {emp.employmentStatus}
+                          <span
+                            className={`inline-flex items-center rounded border px-2 py-0.5 text-[11px] font-medium ${
+                              getBillableLabel(emp) === 'Yes'
+                                ? 'border-green-200 bg-green-50 text-green-700'
+                                : 'border-neutral-200 bg-neutral-50 text-neutral-700'
+                            }`}
+                          >
+                            {getBillableLabel(emp)}
                           </span>
+                        </td>
+                      )}
+                      {showCol('workLocation') && (
+                        <td className="px-3 py-2.5 text-neutral-800 whitespace-nowrap">
+                          {emp.workLocation || emp.city || '—'}
+                        </td>
+                      )}
+                      {showCol('poNumber') && (
+                        <td className="px-3 py-2.5 text-neutral-800 whitespace-nowrap">
+                          {emp.poNumber || '—'}
+                        </td>
+                      )}
+                      {showCol('reportingManager') && (
+                        <td className="px-3 py-2.5 text-neutral-800 whitespace-nowrap">
+                          {emp.reportingManager || '—'}
+                        </td>
+                      )}
+                      {showCol('annualCtc') && (
+                        <td className="px-3 py-2.5 text-neutral-800 whitespace-nowrap">
+                          {emp.annualCtc ? formatINR(emp.annualCtc) : '—'}
+                        </td>
+                      )}
+                      {showCol('monthlyGross') && (
+                        <td className="px-3 py-2.5 text-neutral-800 whitespace-nowrap">
+                          {emp.monthlyGross ? formatINR(emp.monthlyGross) : '—'}
+                        </td>
+                      )}
+                      {showCol('gender') && (
+                        <td className="px-3 py-2.5 text-neutral-800 whitespace-nowrap">
+                          {emp.gender || '—'}
+                        </td>
+                      )}
+                      {showCol('dateOfBirth') && (
+                        <td className="px-3 py-2.5 text-neutral-800 whitespace-nowrap">
+                          {emp.dateOfBirth ? formatDate(emp.dateOfBirth) : '—'}
+                        </td>
+                      )}
+                      {showCol('fatherName') && (
+                        <td className="px-3 py-2.5 text-neutral-800 whitespace-nowrap">
+                          {emp.fatherName || '—'}
+                        </td>
+                      )}
+                      {showCol('panNumber') && (
+                        <td className="px-3 py-2.5 text-neutral-800 whitespace-nowrap">
+                          {emp.panNumber || '—'}
+                        </td>
+                      )}
+                      {showCol('bankName') && (
+                        <td className="px-3 py-2.5 text-neutral-800 whitespace-nowrap">
+                          {emp.bankName || '—'}
+                        </td>
+                      )}
+                      {showCol('city') && (
+                        <td className="px-3 py-2.5 text-neutral-800 whitespace-nowrap">
+                          {emp.city || '—'}
+                        </td>
+                      )}
+                      {showCol('state') && (
+                        <td className="px-3 py-2.5 text-neutral-800 whitespace-nowrap">
+                          {emp.state || '—'}
+                        </td>
+                      )}
+                      {showCol('employmentType') && (
+                        <td className="px-3 py-2.5 text-neutral-800 whitespace-nowrap">
+                          {emp.employmentType || '—'}
                         </td>
                       )}
                       {showCol('actions') && (
@@ -702,13 +1401,9 @@ export const MasterEmployeePage: React.FC = () => {
             setPage(1);
           }}
         />
-      </div>
-
-      {/* Employee Complete Profile Drawer */}
-      <EmployeeProfileDrawer
-        employee={profileEmployee}
-        onClose={() => setProfileEmployeeId(null)}
-      />
+        </div>
+        </div>
+      )}
 
       {/* Birthday Alert Dialog */}
       {birthdayEmployee && (
@@ -1260,6 +1955,6 @@ export const MasterEmployeePage: React.FC = () => {
         }
         entries={resolvedEmployeeHistory}
       />
-    </div>
+    </>
   );
 };

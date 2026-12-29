@@ -576,6 +576,7 @@ export interface ToastMessage {
 }
 
 export interface HRMSState {
+  rejectedSamplesAdded?: boolean;
   offeredCandidates: OfferedCandidate[];
   joiningCandidates: JoiningCandidate[];
   masterEmployees: MasterEmployee[];

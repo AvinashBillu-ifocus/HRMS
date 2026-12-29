@@ -132,13 +132,14 @@ export const CandidateFormDrawer: React.FC<CandidateFormDrawerProps> = ({
 
   return (
     <Drawer
+      centered={Boolean(editingCandidate)}
       open={open}
       onClose={onClose}
-      title={editingCandidate ? 'Edit Offered Candidate' : 'Add Offered Candidate'}
+      title={editingCandidate ? 'Edit Offered Employee' : 'Add Offered Employee'}
       subtitle={
         editingCandidate
           ? `${editingCandidate.candidateId} — Editing offer-relevant details invalidates a previously generated offer letter.`
-          : 'Fill in candidate details to create a new offered candidate record.'
+          : 'Fill in candidate details to create a new offered employee record.'
       }
       widthClass="max-w-2xl"
       footer={
