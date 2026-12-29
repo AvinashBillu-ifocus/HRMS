@@ -1,5 +1,7 @@
 import type { JoiningCandidate, OfferedCandidate } from '../types/hrms';
 import { formatDate, formatINR, getFullName } from '../utils/formatters';
+import { REQUIRED_ONBOARDING_FORMS } from './onboardingForms';
+export { REQUIRED_ONBOARDING_FORMS };
 
 export const OFFER_LETTER_TEMPLATE = `iFocus Systec
 HR & Talent Acquisition
@@ -120,14 +122,6 @@ export function buildReminderEmailContent(
     responseUrl,
   };
 }
-
-export const REQUIRED_ONBOARDING_FORMS = [
-  'Non-Disclosure Agreement (NDA) Form',
-  'Employee Information & Onboarding Form',
-  'Background Verification Consent Form',
-  'PF & ESI Nomination Form',
-  'Bank Mandate & Tax Declaration Form',
-];
 
 export function buildDocumentsRequestEmail(candidate: JoiningCandidate): {
   subject: string;

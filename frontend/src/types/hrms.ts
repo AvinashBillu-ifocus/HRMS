@@ -240,6 +240,7 @@ export interface OfferLetterDraft {
 }
 
 export interface GeneratedEmploymentDocument {
+  templateName?: string;
   letterNumber: string;
   confirmedDoj: string;
   generatedAt: string;
@@ -587,6 +588,7 @@ export interface ToastMessage {
 }
 
 export interface HRMSState {
+  rejectedSamplesAdded?: boolean;
   offeredCandidates: OfferedCandidate[];
   joiningCandidates: JoiningCandidate[];
   masterEmployees: MasterEmployee[];

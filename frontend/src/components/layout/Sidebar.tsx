@@ -1,48 +1,86 @@
-import React, { useState } from 'react';
-import { NavLink, useLocation } from 'react-router-dom';
-import {
-  Building2,
-  CalendarClock,
-  ChevronDown,
-  ChevronRight,
-  ClipboardList,
-  FileText,
-  UserCheck,
-  Users,
-  X,
-} from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { matchPath, NavLink, useLocation } from 'react-router-dom';
+import { Building2, CalendarClock, CalendarDays, ChevronDown, ChevronRight, ClipboardList, Clock3, FileText, Send, Users, type LucideIcon, User, UserCheck, X } from 'lucide-react';
 
 interface SidebarProps {
   mobileOpen: boolean;
   onCloseMobile: () => void;
 }
 
-const NAV_ITEMS = [
-  { to: '/offered-candidates', label: 'Offered Candidates', icon: FileText },
-  { to: '/candidate-join', label: 'Candidate Join', icon: UserCheck },
-  { to: '/master-employee', label: 'Master Employee', icon: Users },
+const EMPLOYEE_SUBITEMS = [
+  { to: '/offered-candidates', label: 'Offered Employee', icon: UserCheck },
+  { to: '/candidate-join', label: 'Employee Join', icon: User },
+  { to: '/master-employee', label: 'Master Employee', icon: User },
+];
+
+const OTHER_ITEMS = [
   { to: '/clients', label: 'Clients', icon: Building2 },
   { to: '/po', label: 'PO', icon: ClipboardList },
+  { to: '/leave-management', label: 'Leave Management', icon: CalendarDays },
 ];
 
 const TIMESHEET_SUBMENU = [
-  { to: '/timesheets', label: 'Timesheets' },
-  { to: '/timesheet-approvals', label: 'Timesheet Approvals' },
-  { to: '/client-timesheet', label: 'Client Timesheet' },
+  { to: '/timesheets', label: 'Timesheets', icon: CalendarClock },
+  { to: '/timesheet-approvals', label: 'Timesheet Approvals', icon: UserCheck },
+  { to: '/client-timesheet', label: 'Client Timesheet', icon: FileText },
 ];
 
-export const Sidebar: React.FC<SidebarProps> = ({ mobileOpen, onCloseMobile }) => {
-  const location = useLocation();
-  const isTimesheetRoute =
-    location.pathname.startsWith('/timesheets') ||
-    location.pathname.startsWith('/timesheet-approvals') ||
-    location.pathname.startsWith('/client-timesheet');
-  const [timesheetsOpen, setTimesheetsOpen] = useState(true);
+const ATTENDANCE_ITEMS = [
+  { to: '/attendance/register', label: 'Daily Attendance', icon: CalendarDays },
+  { to: '/attendance/send', label: 'Send Attendance', icon: Send },
+  { to: '/attendance/groups', label: 'Groups', icon: Users },
+];
 
+function SidebarGroup({ label, icon: ParentIcon, items, onSelect }: {
+  label: string;
+  icon: LucideIcon;
+  items: typeof EMPLOYEE_SUBITEMS;
+  onSelect: () => void;
+}) {
+  const { pathname } = useLocation();
+  const active = items.some(({ to }) => matchPath({ path: to, end: false }, pathname));
+  const [open, setOpen] = useState(active);
+  useEffect(() => {
+    if (active) setOpen(true);
+  }, [active, pathname]);
+
+  return (
+    <div>
+      <button
+        type="button"
+        onClick={() => setOpen((prev) => !prev)}
+        aria-expanded={open}
+        className="flex h-10 w-full items-center gap-3 rounded px-3 hover:bg-neutral-100"
+      >
+        <ParentIcon className="size-5 shrink-0" />
+        <span className="flex-1 text-left">{label}</span>
+        {open ? <ChevronDown className="size-4" /> : <ChevronRight className="size-4" />}
+      </button>
+
+      {open && (
+        <div className="relative ml-[18px] mt-1 pl-4 text-[13px] before:absolute before:top-0 before:bottom-[17px] before:left-0 before:w-px before:bg-blue-600">
+          {items.map(({ to, label, icon: Icon }) => (
+            <NavLink
+              key={to}
+              to={to}
+              onClick={onSelect}
+              end={items === EMPLOYEE_SUBITEMS}
+              className="relative flex h-[34px] items-center gap-3 rounded px-1.5 before:absolute before:-left-4 before:top-1/2 before:h-px before:w-2.5 before:bg-blue-600 hover:bg-neutral-100 aria-[current=page]:bg-blue-50 aria-[current=page]:text-blue-700"
+            >
+              <Icon className="size-4 shrink-0" />
+              <span>{label}</span>
+            </NavLink>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+export const Sidebar: React.FC<SidebarProps> = ({ mobileOpen, onCloseMobile }) => {
   const sidebarContent = (
-    <div className="flex h-full w-60 flex-col border-r border-slate-200/80 bg-white">
+    <div className="flex h-full w-60 shrink-0 flex-col border-r border-neutral-200 bg-white">
       {/* Brand Logo */}
-      <div className="flex h-14 items-center justify-between border-b border-slate-200/80 px-4">
+      <div className="flex h-16 shrink-0 items-center justify-between border-b border-neutral-200 px-4">
         <div className="flex items-center gap-2.5">
           <div className="flex h-8 w-8 items-center justify-center rounded bg-blue-600 text-white font-bold text-sm tracking-tight">
             iF
@@ -66,69 +104,23 @@ export const Sidebar: React.FC<SidebarProps> = ({ mobileOpen, onCloseMobile }) =
         </button>
       </div>
 
-      {/* Navigation — strictly three items in requested order */}
-      <nav className="flex-1 px-2.5 py-4 space-y-1" aria-label="Primary Navigation">
-        {NAV_ITEMS.map(({ to, label, icon: Icon }) => (
+      {/* Navigation */}
+      <nav className="flex-1 space-y-1 overflow-y-auto px-2 py-2 text-sm font-medium text-slate-700" aria-label="Primary Navigation">
+        <SidebarGroup label="Employees" icon={UserCheck} items={EMPLOYEE_SUBITEMS} onSelect={onCloseMobile} />
+
+        {OTHER_ITEMS.map(({ to, label, icon: Icon }) => (
           <NavLink
             key={to}
             to={to}
             onClick={onCloseMobile}
-            className={({ isActive }) =>
-              `flex items-center gap-2.5 rounded-lg px-3 py-2 text-[13px] font-medium transition-colors ${
-                isActive
-                  ? 'bg-blue-50 text-blue-600'
-                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-              }`
-            }
+            className="flex h-10 items-center gap-3 rounded px-3 hover:bg-neutral-100 aria-[current=page]:bg-blue-50 aria-[current=page]:text-blue-700"
           >
-            <Icon className="w-4 h-4 shrink-0" />
-            <span className="truncate">{label}</span>
+            <Icon className="size-5 shrink-0" />
+            <span>{label}</span>
           </NavLink>
         ))}
-
-        {/* Timesheets Group with exact 2 submenu items */}
-        <div className="pt-1">
-          <button
-            type="button"
-            onClick={() => setTimesheetsOpen((prev) => !prev)}
-            className={`flex w-full items-center justify-between rounded px-3 py-2 text-[13px] font-medium transition-colors border-l-2 ${
-              isTimesheetRoute
-                ? 'text-blue-700 bg-blue-50/60 border-blue-600'
-                : 'text-neutral-700 hover:bg-neutral-100 hover:text-neutral-950 border-transparent'
-            }`}
-          >
-            <span className="flex items-center gap-2.5">
-              <CalendarClock className="w-4 h-4 shrink-0" />
-              <span className="truncate">Timesheets</span>
-            </span>
-            {timesheetsOpen ? (
-              <ChevronDown className="w-3.5 h-3.5 shrink-0 text-neutral-400" />
-            ) : (
-              <ChevronRight className="w-3.5 h-3.5 shrink-0 text-neutral-400" />
-            )}
-          </button>
-
-          {timesheetsOpen && (
-            <div className="mt-1 ml-6 space-y-1 border-l border-neutral-200 pl-2.5">
-              {TIMESHEET_SUBMENU.map((sub) => (
-                <NavLink
-                  key={sub.to}
-                  to={sub.to}
-                  onClick={onCloseMobile}
-                  className={({ isActive }) =>
-                    `block rounded px-2.5 py-1.5 text-[12px] font-medium transition-colors ${
-                      isActive
-                        ? 'bg-blue-50 text-blue-700'
-                        : 'text-neutral-600 hover:bg-neutral-100 hover:text-neutral-950'
-                    }`
-                  }
-                >
-                  {sub.label}
-                </NavLink>
-              ))}
-            </div>
-          )}
-        </div>
+        <SidebarGroup label="Timesheets" icon={CalendarClock} items={TIMESHEET_SUBMENU} onSelect={onCloseMobile} />
+        <SidebarGroup label="Attendance" icon={Clock3} items={ATTENDANCE_ITEMS} onSelect={onCloseMobile} />
       </nav>
 
       {/* Logged-in User Profile */}
@@ -149,7 +141,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ mobileOpen, onCloseMobile }) =
   return (
     <>
       {/* Desktop sidebar */}
-      <aside className="hidden lg:flex lg:shrink-0">{sidebarContent}</aside>
+      <aside className="hidden w-60 min-w-60 shrink-0 lg:flex">{sidebarContent}</aside>
 
       {/* Mobile overlay drawer */}
       {mobileOpen && (

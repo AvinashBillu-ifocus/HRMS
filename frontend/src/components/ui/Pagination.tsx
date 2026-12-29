@@ -7,6 +7,7 @@ interface PaginationProps {
   pageSize: number;
   onPageChange: (page: number) => void;
   onPageSizeChange?: (size: number) => void;
+  numbered?: boolean;
 }
 
 export const Pagination: React.FC<PaginationProps> = ({
@@ -15,10 +16,40 @@ export const Pagination: React.FC<PaginationProps> = ({
   pageSize,
   onPageChange,
   onPageSizeChange,
+  numbered = false,
 }) => {
   const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
   const start = totalItems === 0 ? 0 : (currentPage - 1) * pageSize + 1;
   const end = Math.min(totalItems, currentPage * pageSize);
+
+  if (numbered) {
+    const pages = Array.from({ length: totalPages }, (_, i) => i + 1)
+      .filter((n) => n === 1 || n === totalPages || Math.abs(n - currentPage) <= 1);
+    const button = 'grid size-8 place-items-center rounded-md hover:bg-blue-50 disabled:opacity-40';
+    return (
+      <nav aria-label="Table pages" className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-white px-4 py-2 text-xs text-slate-600">
+        <div className="flex items-center gap-3">
+          Showing {start}–{end} of {totalItems}
+          <select aria-label="Rows per page" className="h-9 rounded-lg border border-slate-300 bg-white px-2"
+            value={pageSize} onChange={(e) => onPageSizeChange?.(Number(e.target.value))}>
+            {[10, 25, 50, 100].map((n) => <option key={n} value={n}>{n} / page</option>)}
+          </select>
+        </div>
+        <div className="flex items-center gap-1">
+          <button className={button} aria-label="Previous page" disabled={currentPage === 1} onClick={() => onPageChange(currentPage - 1)}><ChevronLeft size={15} /></button>
+          {pages.map((n, i) => (
+            <React.Fragment key={n}>
+              {n - pages[i - 1] > 1 && <span className="px-1">…</span>}
+              <button aria-current={n === currentPage ? 'page' : undefined}
+                className={n === currentPage ? 'size-8 rounded-md bg-blue-600 font-semibold text-white' : button}
+                onClick={() => onPageChange(n)}>{n}</button>
+            </React.Fragment>
+          ))}
+          <button className={button} aria-label="Next page" disabled={currentPage === totalPages} onClick={() => onPageChange(currentPage + 1)}><ChevronRight size={15} /></button>
+        </div>
+      </nav>
+    );
+  }
 
   return (
     <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200/80 bg-white px-4 py-2.5 text-xs text-slate-500">

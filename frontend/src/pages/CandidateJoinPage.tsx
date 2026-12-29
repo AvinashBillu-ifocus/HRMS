@@ -1,6 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
-  AlertCircle,
   Bell,
   Download,
   Eye,
@@ -23,11 +22,9 @@ import type {
 } from '../types/hrms';
 import { formatDate, formatINR, getFullName, isJoiningDateReached } from '../utils/formatters';
 import { downloadFileById, getFileFromStore, saveFileToStore } from '../services/fileStore';
-import {
-  buildDocumentsRequestEmail,
-  populateEmploymentLetterTemplate,
-  REQUIRED_ONBOARDING_FORMS,
-} from '../templates/offerLetterTemplate';
+import { buildDocumentsRequestEmail } from '../templates/offerLetterTemplate';
+import { EmploymentLetters } from '../components/employment/EmploymentLetters';
+import { onboardingFormUrl, requiredJoiningDocuments } from '../templates/onboardingForms';
 import {
   generateEmploymentLetterPdf,
   generateOfferLetterPdf,
@@ -59,8 +56,6 @@ export const CandidateJoinPage: React.FC = () => {
     sendDocumentsRequestEmail,
     confirmDocumentsReceived,
     mapCandidateClientPo,
-    generateEmploymentLetter,
-    sendEmploymentLetter,
     markCandidateJoined,
     pushToast,
   } = useHRMS();
@@ -80,7 +75,11 @@ export const CandidateJoinPage: React.FC = () => {
   const [empLetterCandidateId, setEmpLetterCandidateId] = useState<string | null>(null);
   const [confirmJoinCandidate, setConfirmJoinCandidate] = useState<JoiningCandidate | null>(null);
   const [confirmJoinDate, setConfirmJoinDate] = useState('');
-  const [confirmDocsCandidate, setConfirmDocsCandidate] = useState<JoiningCandidate | null>(null);
+  const [receiptCandidateId, setReceiptCandidateId] = useState<string | null>(null);
+  const confirmDocsCandidate = state.joiningCandidates.find((c) => c.id === receiptCandidateId);
+  const receiptDocs = confirmDocsCandidate ? requiredJoiningDocuments(confirmDocsCandidate) : [];
+  const checkedCount = receiptDocs.filter((doc) => verifiedDocIds.includes(doc.id)).length;
+  const allReceived = receiptDocs.length > 0 && checkedCount === receiptDocs.length;
   const [mappingCandidate, setMappingCandidate] = useState<JoiningCandidate | null>(null);
   const [mappingClient, setMappingClient] = useState('');
   const [mappingPo, setMappingPo] = useState('');
@@ -236,17 +235,11 @@ export const CandidateJoinPage: React.FC = () => {
     return base;
   }, [historyCandidate]);
 
-  const empLetterPreview = useMemo(
-    () => (empLetterCandidate ? populateEmploymentLetterTemplate(empLetterCandidate) : ''),
-    [empLetterCandidate],
-  );
-
   const openDocumentsDrawer = (candidate: JoiningCandidate) => {
     const template = buildDocumentsRequestEmail(candidate);
     setDocsCandidateId(candidate.id);
     setEmailSubject(template.subject);
     setEmailBody(template.body);
-    setVerifiedDocIds(candidate.documentChecks.filter((d) => d.verified).map((d) => d.id));
     setSelectedDocIds(candidate.documentChecks.map((d) => d.id));
   };
 
@@ -501,15 +494,11 @@ export const CandidateJoinPage: React.FC = () => {
 
     const onStatusChange = (value: string) => {
       if (value === 'Email for Documents') {
-        const template = buildDocumentsRequestEmail(candidate);
-        setDocsCandidateId(candidate.id);
-        setEmailSubject(template.subject);
-        setEmailBody(template.body);
-        setVerifiedDocIds(candidate.documentChecks.filter((d) => d.verified).map((d) => d.id));
-        setSelectedDocIds(candidate.documentChecks.map((d) => d.id));
+        handleOpenStep(candidate, 'docs');
       }
       if (value === 'Awaiting Documents') {
-        setConfirmDocsCandidate(candidate);
+        setVerifiedDocIds(requiredJoiningDocuments(candidate).filter((doc) => doc.verified).map((doc) => doc.id));
+        setReceiptCandidateId(candidate.id);
       }
       if (value === 'Map Client & PO') {
         setMappingCandidate(candidate);
@@ -941,6 +930,7 @@ export const CandidateJoinPage: React.FC = () => {
         open={Boolean(empPreviewCandidate && empPreviewCandidate.generatedEmploymentLetter)}
         onClose={() => setEmpPreviewCandidateId(null)}
         title="Employment Letter"
+        centered
         subtitle={
           empPreviewCandidate
             ? `${getFullName(empPreviewCandidate)} — ${empPreviewCandidate.generatedEmploymentLetter?.fileName}`
@@ -1088,7 +1078,10 @@ export const CandidateJoinPage: React.FC = () => {
                  <button
                    type="button"
                    disabled={selectedDocIds.length === 0}
-                   onClick={() => sendDocumentsRequestEmail(docsCandidate.id, emailSubject, emailBody, selectedDocIds)}
+                   onClick={() => {
+                     const result = sendDocumentsRequestEmail(docsCandidate.id, emailSubject, emailBody, selectedDocIds);
+                     if (result.success) setDocsCandidateId(null);
+                   }}
                    className="rounded bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-45"
                  >
                    Send Email ({selectedDocIds.length} selected)
@@ -1155,9 +1148,7 @@ export const CandidateJoinPage: React.FC = () => {
                      />
                    )}
                    <div className="text-[11px] font-semibold uppercase tracking-wide text-neutral-600">
-                     {docsCandidate.documentsEmailSentAt
-                       ? 'Confirm Received Forms & NDA'
-                       : 'Attached NDA & Required Forms'}
+                     Attached NDA & Required Forms
                    </div>
                  </div>
                 {!docsCandidate.documentsEmailSentAt && (
@@ -1172,48 +1163,23 @@ export const CandidateJoinPage: React.FC = () => {
                 )}
               </div>
               <div className="divide-y divide-neutral-200 rounded border border-neutral-200 bg-white">
-                {(docsCandidate.documentChecks.length > 0
-                  ? docsCandidate.documentChecks
-                  : REQUIRED_ONBOARDING_FORMS.map((label, idx) => ({
-                    id: `doc-${idx + 1}`,
-                    label,
-                    verified: false,
-                  }))
-                ).map((doc) => {
-                  const checked = verifiedDocIds.includes(doc.id);
-                  const origFile: StoredFileRef | undefined =
-                    'originalFile' in doc
-                      ? (doc.originalFile as StoredFileRef | undefined)
-                      : undefined;
+                {docsCandidate.documentChecks.map((doc) => {
+                  const origFile = doc.originalFile;
+                  const previewUrl = !origFile && onboardingFormUrl(doc.label, true);
                   return (
                     <div
                       key={doc.id}
                       className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
                     >
-                      <label
-                        className={`flex items-center gap-2.5 min-w-0 ${docsCandidate.documentsEmailSentAt && !docsCandidate.documentsReceivedAt
-                          ? 'cursor-pointer'
-                          : 'text-neutral-700'
-                          }`}
-                      >
-                        {docsCandidate.documentsEmailSentAt ? (
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            disabled={Boolean(docsCandidate.documentsReceivedAt)}
-                            onChange={() => toggleDocCheck(doc.id)}
-                            className="rounded border-neutral-300 accent-blue-600"
-                          />
-                        ) : (
-                          <input
-                            type="checkbox"
-                            checked={selectedDocIds.includes(doc.id)}
-                            onChange={() => toggleSelectedDoc(doc.id)}
-                            className="rounded border-neutral-300 accent-blue-600"
-                          />
-                        )}
+                      <label className="flex min-w-0 items-center gap-2.5 text-neutral-700">
+                        <input
+                          type="checkbox"
+                          checked={selectedDocIds.includes(doc.id)}
+                          onChange={() => toggleSelectedDoc(doc.id)}
+                          className="rounded border-neutral-300 accent-blue-600"
+                        />
                         <div className="min-w-0">
-                          <div className={checked ? 'font-medium text-neutral-950 truncate' : 'truncate'}>
+                          <div className="truncate">
                             {doc.label}
                           </div>
                           {origFile && (
@@ -1230,6 +1196,10 @@ export const CandidateJoinPage: React.FC = () => {
                             type="button"
                             title="Preview"
                             onClick={() => {
+                              if (previewUrl) {
+                                window.open(previewUrl, '_blank', 'noopener,noreferrer');
+                                return;
+                              }
                               setDocsCandidateId(null);
                               setManageDocsCandidateId(docsCandidate.id);
                               void openStoredPreview(
@@ -1286,73 +1256,7 @@ export const CandidateJoinPage: React.FC = () => {
         )}
       </Drawer>
 
-      {/* Step 2: Employment Letter Drawer */}
-      <Drawer
-        open={Boolean(empLetterCandidate)}
-        onClose={() => setEmpLetterCandidateId(null)}
-        title="Employment Letter"
-        subtitle={
-          empLetterCandidate
-            ? `${getFullName(empLetterCandidate)} — ${empLetterCandidate.designation} · DOJ: ${formatDate(empLetterCandidate.actualJoiningDate || empLetterCandidate.dateOfJoining)}`
-            : undefined
-        }
-        widthClass="max-w-2xl"
-        footer={
-          empLetterCandidate && (
-            <>
-              <button
-                type="button"
-                onClick={() => setEmpLetterCandidateId(null)}
-                className="rounded border border-neutral-300 bg-white px-3.5 py-1.5 text-xs font-medium text-neutral-800 hover:bg-neutral-100"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={!empLetterCandidate.actualJoiningDate?.trim()}
-                onClick={() => generateEmploymentLetter(empLetterCandidate.id)}
-                className="rounded border border-blue-600 bg-white px-3.5 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-45"
-              >
-                Generate Employment Letter
-              </button>
-              <button
-                type="button"
-                disabled={
-                  !empLetterCandidate.actualJoiningDate?.trim() ||
-                  !empLetterCandidate.generatedEmploymentLetter ||
-                  empLetterCandidate.generatedEmploymentLetter.confirmedDoj !==
-                  empLetterCandidate.actualJoiningDate
-                }
-                onClick={() => {
-                  const res = sendEmploymentLetter(empLetterCandidate.id);
-                  if (res.success) setEmpLetterCandidateId(null);
-                }}
-                className="rounded bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-45"
-              >
-                Send Employment Letter
-              </button>
-            </>
-          )
-        }
-      >
-        {empLetterCandidate && (
-          <div className="space-y-4">
-            {!empLetterCandidate.actualJoiningDate?.trim() && (
-              <div className="flex items-center gap-2 rounded border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700">
-                <AlertCircle className="w-4 h-4 shrink-0" />
-                <span>Please set a valid confirmed DOJ in the table before generating the letter.</span>
-              </div>
-            )}
-
-            <div className="rounded border border-neutral-200 bg-white shadow-sm">
-              <div className="h-1.5 w-full bg-blue-600 rounded-t" />
-              <div className="p-5 sm:p-6 whitespace-pre-wrap text-[12.5px] leading-relaxed text-neutral-900 font-sans">
-                {empLetterPreview}
-              </div>
-            </div>
-          </div>
-        )}
-      </Drawer>
+      <EmploymentLetters candidate={empLetterCandidate} close={() => setEmpLetterCandidateId(null)} />
 
       {mappingCandidate && (
         <div className="fixed inset-0 z-[100] flex h-screen w-screen items-center justify-center bg-black/30 p-4">
@@ -1483,31 +1387,97 @@ export const CandidateJoinPage: React.FC = () => {
       )}
 
       {confirmDocsCandidate && (
-        <div className="fixed inset-0 z-[100] flex h-screen w-screen items-center justify-center bg-black/30 p-4">
-          <div className="w-full max-w-md rounded-md border border-neutral-200 bg-white shadow-xl">
-            <div className="border-b border-neutral-200 px-5 py-4">
-              <h2 className="text-sm font-semibold text-neutral-950">Documents Received</h2>
-              <p className="mt-2 text-xs text-neutral-600">
-                Confirm that all required documents for {getFullName(confirmDocsCandidate)} have been received.
-              </p>
-            </div>
-            <div className="flex justify-end gap-2 border-t border-neutral-200 px-5 py-3">
-              <button type="button" onClick={() => setConfirmDocsCandidate(null)} className="rounded border border-neutral-300 px-3.5 py-1.5 text-xs font-medium text-neutral-700">
+        <Drawer
+          open
+          centered
+          title="Documents Received"
+          subtitle={`${getFullName(confirmDocsCandidate)} — ${confirmDocsCandidate.designation}`}
+          onClose={() => setReceiptCandidateId(null)}
+          footer={
+            <>
+              <button type="button" onClick={() => setReceiptCandidateId(null)} className="rounded border border-neutral-300 bg-white px-3.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-100">
                 Cancel
               </button>
               <button
                 type="button"
+                disabled={!allReceived}
                 onClick={() => {
                   const result = confirmDocumentsReceived(confirmDocsCandidate.id, verifiedDocIds);
-                  if (result.success) setConfirmDocsCandidate(null);
+                  if (result.success) setReceiptCandidateId(null);
+                  else pushToast('error', 'Unable to Confirm Receipt', result.error);
                 }}
-                className="rounded bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white"
+                className="rounded bg-blue-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
               >
-                Mark as Received
+                Confirm Received
               </button>
+            </>
+          }
+        >
+          <fieldset className="min-w-0 text-xs">
+            <legend className="mb-3 text-neutral-600">Select each required document you have received.</legend>
+            <div className="overflow-hidden rounded border border-neutral-200">
+              <div className="flex items-center justify-between bg-neutral-50 px-3 py-2.5">
+                <label className="flex cursor-pointer items-center gap-2.5 font-semibold">
+                  <input
+                    type="checkbox"
+                    className="size-4 accent-blue-600"
+                    checked={allReceived}
+                    disabled={!receiptDocs.length}
+                    ref={(input) => {
+                      if (input) input.indeterminate = checkedCount > 0 && !allReceived;
+                    }}
+                    onChange={(event) => setVerifiedDocIds(event.target.checked ? receiptDocs.map((doc) => doc.id) : [])}
+                  />
+                  Select All
+                </label>
+                <span aria-live="polite" className="text-neutral-600">{checkedCount} of {receiptDocs.length} selected</span>
+              </div>
+              <div className="max-h-[50vh] overflow-y-auto">
+                {receiptDocs.length === 0 && <p className="p-3">No required documents found for this request.</p>}
+                {receiptDocs.map((doc) => {
+                  const file = doc.submittedFile || doc.originalFile;
+                  const previewUrl = file
+                    ? `/onboarding-preview?fileId=${encodeURIComponent(file.fileId)}`
+                    : onboardingFormUrl(doc.label, true);
+                  return (
+                    <div key={doc.id} className="flex items-center justify-between gap-3 border-t border-neutral-200 px-3 py-3">
+                      <label className="flex min-w-0 cursor-pointer items-center gap-2.5 text-neutral-800">
+                        <input
+                          type="checkbox"
+                          className="size-4 shrink-0 accent-blue-600"
+                          checked={verifiedDocIds.includes(doc.id)}
+                          onChange={() => toggleDocCheck(doc.id)}
+                        />
+                        <span className="min-w-0 break-words">{doc.label}</span>
+                      </label>
+                      <div className="flex shrink-0 items-center gap-3 font-medium text-blue-600">
+                        <a
+                          href={previewUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          aria-label={`View ${doc.label}`}
+                          className="inline-flex items-center gap-1 hover:underline"
+                        >
+                          <Eye className="size-3.5" />
+                          View
+                        </a>
+                        <button
+                          type="button"
+                          aria-label={`Download ${doc.label}`}
+                          onClick={() => void downloadFileById(file?.fileId, file?.fileName || doc.label, doc.label)}
+                          className="inline-flex items-center gap-1 hover:underline"
+                        >
+                          <Download className="size-3.5" />
+                          Download
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
-          </div>
-        </div>
+          </fieldset>
+        </Drawer>
       )}
 
       {confirmJoinCandidate && (

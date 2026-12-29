@@ -13,11 +13,13 @@ export interface ActionMenuItem {
 interface ActionMenuProps {
   items: ActionMenuItem[];
   ariaLabel?: string;
+  menuWidth?: number;
 }
 
 export const ActionMenu: React.FC<ActionMenuProps> = ({
   items,
   ariaLabel = 'Row actions',
+  menuWidth = 176,
 }) => {
   const [open, setOpen] = useState(false);
   const [position, setPosition] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
@@ -28,7 +30,6 @@ export const ActionMenu: React.FC<ActionMenuProps> = ({
     const btn = buttonRef.current;
     if (!btn) return;
     const rect = btn.getBoundingClientRect();
-    const menuWidth = 176;
     const estimatedHeight = items.length * 32 + 12;
 
     const spaceBelow = window.innerHeight - rect.bottom;
@@ -43,7 +44,7 @@ export const ActionMenu: React.FC<ActionMenuProps> = ({
     if (open) {
       updatePosition();
     }
-  }, [open, items.length]);
+  }, [open, items.length, menuWidth]);
 
   useEffect(() => {
     if (!open) return;
@@ -98,7 +99,7 @@ export const ActionMenu: React.FC<ActionMenuProps> = ({
           <div
             ref={menuRef}
             role="menu"
-            style={{ top: position.top, left: position.left, width: 176 }}
+            style={{ top: position.top, left: position.left, width: menuWidth }}
             className="fixed z-[90] rounded-md border border-neutral-200 bg-white py-1 shadow-xl"
           >
             {items.map((item) => (
