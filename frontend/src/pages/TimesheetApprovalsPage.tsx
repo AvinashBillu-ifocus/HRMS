@@ -354,16 +354,16 @@ export const TimesheetApprovalsPage: React.FC = () => {
       </div>
 
       {/* Filter Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-md border border-neutral-200 bg-white px-3 py-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-2.5 shadow-sm">
         <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[220px]">
-          <div className="relative flex-1 max-w-xs">
-            <Search className="w-3.5 h-3.5 text-neutral-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+          <div className="relative flex-1 min-w-[200px]">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search by Employee ID, Name, Manager..."
-              className="w-full rounded border border-neutral-300 bg-white pl-8 pr-2.5 py-1.5 text-xs text-neutral-900 placeholder:text-neutral-400 focus:border-blue-600 focus:outline-none"
+              className="h-9 w-full rounded-lg border border-slate-200 bg-white pl-8 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
             />
           </div>
 
@@ -372,7 +372,7 @@ export const TimesheetApprovalsPage: React.FC = () => {
               value={financeStatusFilter}
               onChange={(e) => setFinanceStatusFilter(e.target.value as 'All' | TimesheetStatus)}
               aria-label="Filter by Finance validation status"
-              className="rounded border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-800 focus:border-blue-600 focus:outline-none"
+              className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:border-blue-600 focus:outline-none"
             >
               {FINANCE_STATUS_FILTERS.map((st) => (
                 <option key={st} value={st}>
@@ -387,7 +387,7 @@ export const TimesheetApprovalsPage: React.FC = () => {
               value={selectedManager}
               onChange={(e) => setSelectedManager(e.target.value)}
               aria-label="Filter by Reporting Manager"
-              className="rounded border border-neutral-300 bg-white px-2.5 py-1.5 text-xs text-neutral-800 focus:border-blue-600 focus:outline-none"
+              className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:border-blue-600 focus:outline-none"
             >
               <option value="All">All Reporting Managers</option>
               {managerOptions.map((mgr) => (
@@ -422,9 +422,9 @@ export const TimesheetApprovalsPage: React.FC = () => {
                 `Downloaded ${filename} (${filteredTimesheets.length} record${filteredTimesheets.length === 1 ? '' : 's'})`,
               );
             }}
-            className="inline-flex items-center gap-1.5 rounded border border-neutral-300 bg-white px-2.5 py-1.5 text-xs font-medium text-neutral-800 hover:bg-neutral-50"
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors"
           >
-            <Download className="w-3.5 h-3.5 text-neutral-600" />
+            <Download className="w-3.5 h-3.5 text-slate-500" />
             Export Excel
           </button>
         )}

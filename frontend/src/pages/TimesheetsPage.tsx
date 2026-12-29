@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   Bell,
@@ -98,36 +99,47 @@ interface DeliveryResultItem {
 
 function buildEmployeeAllocationMap(
   purchaseOrders: PurchaseOrder[],
-): Map<string, EmployeeClientAllocation> {
-  const map = new Map<string, EmployeeClientAllocation>();
+): Map<string, EmployeeClientAllocation[]> {
+  const map = new Map<string, EmployeeClientAllocation[]>();
+  const addAlloc = (key: string, entry: EmployeeClientAllocation) => {
+    const existing = map.get(key) ?? [];
+    if (!existing.some((e) => e.clientId === entry.clientId)) {
+      existing.push(entry);
+      map.set(key, existing);
+    }
+  };
   for (const po of purchaseOrders) {
     if (!po.clientName || !po.clientId) continue;
     for (const alloc of po.allocations) {
-      if (alloc.employeeRecordId && !map.has(alloc.employeeRecordId)) {
-        map.set(alloc.employeeRecordId, { clientId: po.clientId, clientName: po.clientName });
-      }
-      if (alloc.employeeId && !map.has(alloc.employeeId)) {
-        map.set(alloc.employeeId, { clientId: po.clientId, clientName: po.clientName });
-      }
+      const entry = { clientId: po.clientId, clientName: po.clientName };
+      if (alloc.employeeRecordId) addAlloc(alloc.employeeRecordId, entry);
+      if (alloc.employeeId) addAlloc(alloc.employeeId, entry);
     }
   }
   return map;
 }
 
+function resolveEmployeeAllocations(
+  emp: MasterEmployee,
+  allocationMap: Map<string, EmployeeClientAllocation[]>,
+): EmployeeClientAllocation[] {
+  return allocationMap.get(emp.id) ?? allocationMap.get(emp.employeeId) ?? [];
+}
+
 function resolveEmployeeAllocation(
   emp: MasterEmployee,
-  allocationMap: Map<string, EmployeeClientAllocation>,
+  allocationMap: Map<string, EmployeeClientAllocation[]>,
 ): EmployeeClientAllocation | null {
-  return allocationMap.get(emp.id) ?? allocationMap.get(emp.employeeId) ?? null;
+  return resolveEmployeeAllocations(emp, allocationMap)[0] ?? null;
 }
 
 function resolveTimesheetClient(
   ts: TimesheetRecord,
-  allocationMap: Map<string, EmployeeClientAllocation>,
+  allocationMap: Map<string, EmployeeClientAllocation[]>,
 ): string {
   return (
-    allocationMap.get(ts.employeeRecordId)?.clientName ||
-    allocationMap.get(ts.employeeId)?.clientName ||
+    allocationMap.get(ts.employeeRecordId)?.[0]?.clientName ||
+    allocationMap.get(ts.employeeId)?.[0]?.clientName ||
     'Not Assigned'
   );
 }
@@ -156,6 +168,17 @@ function computeCalculatedValue(
     return sum;
   }
   return row[col.header] ?? '';
+}
+
+function toExcelColLetter(idx: number): string {
+  let n = idx + 1;
+  let s = '';
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    s = String.fromCharCode(65 + rem) + s;
+    n = Math.floor((n - 1) / 26);
+  }
+  return s;
 }
 
 function formatSubmissionLabel(status: TimesheetStatus): string {
@@ -219,7 +242,7 @@ export const TimesheetsPage: React.FC = () => {
   const selectableEmployees = useMemo(() => {
     const byId = new Map<string, MasterEmployee>();
     for (const emp of state.masterEmployees) {
-      if (emp.employmentStatus === 'Active') {
+      if (emp.employmentStatus === 'Active' || emp.employmentStatus === 'On Notice') {
         byId.set(emp.id, emp);
       }
     }
@@ -284,26 +307,38 @@ export const TimesheetsPage: React.FC = () => {
     (appliedStatus !== 'All' ? 1 : 0);
 
   const getEmployeeRowMeta = (emp: MasterEmployee) => {
-    const alloc = resolveEmployeeAllocation(emp, employeeAllocationMap);
-    const client = alloc
-      ? clientLookup.get(alloc.clientId) ?? clientLookup.get(alloc.clientName.toLowerCase())
-      : undefined;
-
-    const template: ClientTimesheetTemplate | null = alloc
-      ? state.clientTemplates.find(
+    const allAllocs = resolveEmployeeAllocations(emp, employeeAllocationMap);
+    const findTemplateForAlloc = (a: EmployeeClientAllocation) => {
+      const c =
+        clientLookup.get(a.clientId) ?? clientLookup.get(a.clientName.toLowerCase());
+      return (
+        state.clientTemplates.find(
           (t) =>
-            (t.clientId === alloc.clientId ||
-              (client && (t.clientId === client.clientId || t.clientId === client.id))) &&
+            (t.clientId === a.clientId ||
+              (c && (t.clientId === c.clientId || t.clientId === c.id)) ||
+              t.clientName.toLowerCase() === a.clientName.toLowerCase()) &&
             t.month === selectedMonth &&
             t.isActive,
         ) ??
         state.clientTemplates.find(
           (t) =>
-            (t.clientId === alloc.clientId ||
-              (client && (t.clientId === client.clientId || t.clientId === client.id))) &&
+            (t.clientId === a.clientId ||
+              (c && (t.clientId === c.clientId || t.clientId === c.id)) ||
+              t.clientName.toLowerCase() === a.clientName.toLowerCase()) &&
             t.isActive,
         ) ??
         null
+      );
+    };
+
+    const alloc =
+      allAllocs.find((a) => Boolean(findTemplateForAlloc(a))) ?? allAllocs[0] ?? null;
+    const client = alloc
+      ? clientLookup.get(alloc.clientId) ?? clientLookup.get(alloc.clientName.toLowerCase())
+      : undefined;
+
+    const template: ClientTimesheetTemplate | null = alloc
+      ? findTemplateForAlloc(alloc)
       : null;
 
     const rawFormat = client?.timesheetFormat;
@@ -549,6 +584,7 @@ export const TimesheetsPage: React.FC = () => {
 
   // Client format draft editor state for the expanded employee
   const [clientDraftRows, setClientDraftRows] = useState<Record<string, string | number>[]>([]);
+  const [clientGridRows, setClientGridRows] = useState<(string | number)[][]>([]);
 
   const expandedEmployee = useMemo(
     () => filteredEmployees.find((e) => e.id === expandedEmployeeId) ?? null,
@@ -581,10 +617,20 @@ export const TimesheetsPage: React.FC = () => {
   useEffect(() => {
     if (expandedMeta?.clientSub) {
       setClientDraftRows(expandedMeta.clientSub.rows.map((r) => ({ ...r })));
+      const sourceGrid =
+        expandedMeta.clientSub.gridRows ??
+        expandedMeta.template?.sheets[0]?.rawRows ??
+        [];
+      setClientGridRows(sourceGrid.map((r) => [...r]));
     } else {
       setClientDraftRows([]);
+      setClientGridRows([]);
     }
-  }, [expandedMeta?.clientSub?.id, expandedMeta?.clientSub?.submittedAt]);
+  }, [
+    expandedMeta?.clientSub?.id,
+    expandedMeta?.clientSub?.submittedAt,
+    expandedMeta?.clientSub?.updatedAt,
+  ]);
 
   const monthDates = useMemo(() => getMonthWorkingDates(selectedMonth), [selectedMonth]);
 
@@ -652,6 +698,10 @@ export const TimesheetsPage: React.FC = () => {
 
   // Row 3-dots action menu, Employee Profile & Set Reminder modal state
   const [openActionMenuEmpId, setOpenActionMenuEmpId] = useState<string | null>(null);
+  const [actionMenuPos, setActionMenuPos] = useState<{ top: number; right: number }>({
+    top: 0,
+    right: 24,
+  });
   const [profileEmployee, setProfileEmployee] = useState<MasterEmployee | null>(null);
   const [reminderTarget, setReminderTarget] = useState<MasterEmployee | null>(null);
   const [reminderDueDate, setReminderDueDate] = useState<string>('');
@@ -712,6 +762,22 @@ export const TimesheetsPage: React.FC = () => {
       `Reminder set for ${fullName}`,
       `Reminder scheduled (${reminderDueDate}) to complete ${formatMonthLabel(selectedMonth)} timesheet.`,
     );
+    setReminderTarget(null);
+  };
+
+  const handleClearReminder = () => {
+    if (!reminderTarget) return;
+    const fullName = getFullName(reminderTarget);
+    const key = `${reminderTarget.id}:${selectedMonth}`;
+    const next = { ...remindersByKey };
+    delete next[key];
+    setRemindersByKey(next);
+    try {
+      localStorage.setItem(REMINDERS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage quota errors
+    }
+    pushToast('info', `Reminder removed for ${fullName}`);
     setReminderTarget(null);
   };
 
@@ -950,14 +1016,32 @@ export const TimesheetsPage: React.FC = () => {
     );
   };
 
+  const handleUpdateClientGridCell = (rowIdx: number, colIdx: number, value: string) => {
+    setClientGridRows((prev) => {
+      const next = prev.map((r) => [...r]);
+      while (next.length <= rowIdx) next.push([]);
+      while (next[rowIdx].length <= colIdx) next[rowIdx].push('');
+      next[rowIdx][colIdx] = value;
+      return next;
+    });
+  };
+
   const handleSaveClientDraft = () => {
     if (!expandedMeta?.clientSub) return;
-    saveClientTimesheetDraft(expandedMeta.clientSub.id, clientDraftRows);
+    saveClientTimesheetDraft(
+      expandedMeta.clientSub.id,
+      clientDraftRows,
+      clientGridRows.length > 0 ? clientGridRows : undefined,
+    );
   };
 
   const handleSubmitClientTimesheet = () => {
     if (!expandedMeta?.clientSub) return;
-    submitClientTimesheet(expandedMeta.clientSub.id, clientDraftRows);
+    submitClientTimesheet(
+      expandedMeta.clientSub.id,
+      clientDraftRows,
+      clientGridRows.length > 0 ? clientGridRows : undefined,
+    );
   };
 
   const handleExportExcel = () => {
@@ -1289,94 +1373,204 @@ export const TimesheetsPage: React.FC = () => {
           )}
         </div>
 
-        <div className="overflow-x-auto rounded border border-neutral-200">
-          <table className="w-full border-collapse text-left text-xs">
-            <thead>
-              <tr className="border-b border-neutral-200 bg-neutral-50 text-[11px] font-semibold text-neutral-700">
-                <th className="px-2.5 py-2 border-r border-neutral-200 w-10 text-center">#</th>
-                {sheet.columns.map((col) => (
-                  <th
-                    key={col.id}
-                    className="px-2.5 py-2 border-r border-neutral-200 whitespace-nowrap"
-                  >
-                    <div className="flex items-center gap-1.5">
-                      <span>{col.header}</span>
-                      {col.mode === 'calculated' && (
-                        <span className="rounded bg-purple-50 px-1 py-0.5 text-[9px] font-medium text-purple-700">
-                          Auto
-                        </span>
-                      )}
-                    </div>
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-neutral-200">
-              {clientDraftRows.map((row, rowIdx) => (
-                <tr key={rowIdx} className="hover:bg-neutral-50/70">
-                  <td className="px-2.5 py-1.5 border-r border-neutral-200 text-center text-neutral-400">
-                    {rowIdx + 1}
-                  </td>
-                  {sheet.columns.map((col) => {
-                    const val =
-                      col.mode === 'calculated'
-                        ? computeCalculatedValue(col, row, sheet.columns)
-                        : row[col.header] ?? '';
+        {(() => {
+          const hasRawGrid =
+            (sheet.rawRows && sheet.rawRows.length > 0) || clientGridRows.length > 0;
+          if (hasRawGrid) {
+            const baseRows = sheet.rawRows ?? [];
+            const grid = clientGridRows.length > 0 ? clientGridRows : baseRows;
+            const maxCols = Math.max(
+              sheet.headers.length,
+              ...grid.map((r) => r.length),
+              1,
+            );
+            const merges = sheet.merges ?? [];
+            const formulas = sheet.formulas ?? {};
+            const skipCell = new Set<string>();
+            const spanMap = new Map<string, { colSpan: number; rowSpan: number }>();
+            for (const m of merges) {
+              const colSpan = Math.max(1, m.e.c - m.s.c + 1);
+              const rowSpan = Math.max(1, m.e.r - m.s.r + 1);
+              spanMap.set(`${m.s.r}:${m.s.c}`, { colSpan, rowSpan });
+              for (let r = m.s.r; r <= m.e.r; r++) {
+                for (let c = m.s.c; c <= m.e.c; c++) {
+                  if (r !== m.s.r || c !== m.s.c) skipCell.add(`${r}:${c}`);
+                }
+              }
+            }
 
-                    if (!isClientEditable || col.mode !== 'editable') {
-                      return (
-                        <td
-                          key={col.id}
-                          className={`px-2.5 py-1.5 border-r border-neutral-200 whitespace-nowrap ${
-                            col.mode === 'calculated'
-                              ? 'bg-purple-50/30 font-medium text-neutral-800'
-                              : 'text-neutral-700'
-                          }`}
+            return (
+              <div className="overflow-x-auto rounded border border-neutral-300">
+                <table className="border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-neutral-100 text-[11px] font-semibold text-neutral-600">
+                      <th className="sticky left-0 z-10 w-10 border-b border-r border-neutral-300 bg-neutral-200 px-2 py-1.5 text-center">
+                        #
+                      </th>
+                      {Array.from({ length: maxCols }).map((_, cIdx) => (
+                        <th
+                          key={cIdx}
+                          className="min-w-[96px] border-b border-r border-neutral-300 bg-neutral-100 px-2.5 py-1.5 text-center"
                         >
-                          {String(val) || '—'}
+                          {toExcelColLetter(cIdx)}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {grid.map((row, rIdx) => (
+                      <tr key={rIdx} className="hover:bg-blue-50/20">
+                        <td className="sticky left-0 z-10 border-b border-r border-neutral-300 bg-neutral-100 px-2 py-1.5 text-center text-[11px] font-medium text-neutral-500">
+                          {rIdx + 1}
                         </td>
-                      );
-                    }
+                        {Array.from({ length: maxCols }).map((_, cIdx) => {
+                          const key = `${rIdx}:${cIdx}`;
+                          if (skipCell.has(key)) return null;
+                          const span = spanMap.get(key);
+                          const cellRef = `${toExcelColLetter(cIdx)}${rIdx + 1}`;
+                          const formula = formulas[cellRef];
+                          const val = row[cIdx] ?? '';
+                          const baseVal = baseRows[rIdx]?.[cIdx] ?? '';
+                          const isTitleOrMerged = rIdx === 0 || Boolean(span);
+                          const isReadOnlyStatic =
+                            !isClientEditable || Boolean(formula) || isTitleOrMerged;
 
-                    if (col.options && col.options.length > 0) {
-                      return (
-                        <td key={col.id} className="p-1 border-r border-neutral-200">
-                          <select
-                            value={String(val)}
-                            onChange={(e) =>
-                              handleUpdateClientCell(rowIdx, col.header, e.target.value)
-                            }
-                            className="w-full min-w-[90px] rounded border border-neutral-300 bg-white px-2 py-1 text-xs text-neutral-900 focus:border-blue-600 focus:outline-none"
-                          >
-                            <option value="">-- Select --</option>
-                            {col.options.map((opt) => (
-                              <option key={opt} value={opt}>
-                                {opt}
-                              </option>
-                            ))}
-                          </select>
-                        </td>
-                      );
-                    }
-
-                    return (
-                      <td key={col.id} className="p-1 border-r border-neutral-200">
-                        <input
-                          type="text"
-                          value={String(val)}
-                          onChange={(e) =>
-                            handleUpdateClientCell(rowIdx, col.header, e.target.value)
+                          if (isReadOnlyStatic) {
+                            return (
+                              <td
+                                key={cIdx}
+                                colSpan={span?.colSpan}
+                                rowSpan={span?.rowSpan}
+                                title={formula ? `Formula: =${formula}` : undefined}
+                                className={`border-b border-r border-neutral-200 px-2.5 py-1.5 whitespace-nowrap ${
+                                  formula
+                                    ? 'bg-emerald-50/50 font-medium text-emerald-900'
+                                    : isTitleOrMerged
+                                      ? 'bg-neutral-50 font-semibold text-neutral-900'
+                                      : 'text-neutral-800'
+                                }`}
+                              >
+                                {String(val)}
+                              </td>
+                            );
                           }
-                          className="w-full min-w-[90px] rounded border border-neutral-300 bg-white px-2 py-1 text-xs text-neutral-900 focus:border-blue-600 focus:outline-none"
-                        />
+
+                          return (
+                            <td
+                              key={cIdx}
+                              className="border-b border-r border-neutral-200 p-0.5 bg-white"
+                            >
+                              <input
+                                type="text"
+                                value={String(val)}
+                                placeholder={String(baseVal || '')}
+                                onChange={(e) =>
+                                  handleUpdateClientGridCell(rIdx, cIdx, e.target.value)
+                                }
+                                className="w-full min-w-[88px] rounded border border-transparent bg-transparent px-2 py-1 text-xs text-neutral-900 focus:border-blue-600 focus:bg-white focus:outline-none"
+                              />
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            );
+          }
+
+          return (
+            <div className="overflow-x-auto rounded border border-neutral-200">
+              <table className="w-full border-collapse text-left text-xs">
+                <thead>
+                  <tr className="border-b border-neutral-200 bg-neutral-50 text-[11px] font-semibold text-neutral-700">
+                    <th className="px-2.5 py-2 border-r border-neutral-200 w-10 text-center">#</th>
+                    {sheet.columns.map((col) => (
+                      <th
+                        key={col.id}
+                        className="px-2.5 py-2 border-r border-neutral-200 whitespace-nowrap"
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <span>{col.header}</span>
+                          {col.mode === 'calculated' && (
+                            <span className="rounded bg-purple-50 px-1 py-0.5 text-[9px] font-medium text-purple-700">
+                              Auto
+                            </span>
+                          )}
+                        </div>
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-neutral-200">
+                  {clientDraftRows.map((row, rowIdx) => (
+                    <tr key={rowIdx} className="hover:bg-neutral-50/70">
+                      <td className="px-2.5 py-1.5 border-r border-neutral-200 text-center text-neutral-400">
+                        {rowIdx + 1}
                       </td>
-                    );
-                  })}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+                      {sheet.columns.map((col) => {
+                        const val =
+                          col.mode === 'calculated'
+                            ? computeCalculatedValue(col, row, sheet.columns)
+                            : row[col.header] ?? '';
+
+                        if (!isClientEditable || col.mode !== 'editable') {
+                          return (
+                            <td
+                              key={col.id}
+                              className={`px-2.5 py-1.5 border-r border-neutral-200 whitespace-nowrap ${
+                                col.mode === 'calculated'
+                                  ? 'bg-purple-50/30 font-medium text-neutral-800'
+                                  : 'text-neutral-700'
+                              }`}
+                            >
+                              {String(val) || '—'}
+                            </td>
+                          );
+                        }
+
+                        if (col.options && col.options.length > 0) {
+                          return (
+                            <td key={col.id} className="p-1 border-r border-neutral-200">
+                              <select
+                                value={String(val)}
+                                onChange={(e) =>
+                                  handleUpdateClientCell(rowIdx, col.header, e.target.value)
+                                }
+                                className="w-full min-w-[90px] rounded border border-neutral-300 bg-white px-2 py-1 text-xs text-neutral-900 focus:border-blue-600 focus:outline-none"
+                              >
+                                <option value="">-- Select --</option>
+                                {col.options.map((opt) => (
+                                  <option key={opt} value={opt}>
+                                    {opt}
+                                  </option>
+                                ))}
+                              </select>
+                            </td>
+                          );
+                        }
+
+                        return (
+                          <td key={col.id} className="p-1 border-r border-neutral-200">
+                            <input
+                              type="text"
+                              value={String(val)}
+                              onChange={(e) =>
+                                handleUpdateClientCell(rowIdx, col.header, e.target.value)
+                              }
+                              className="w-full min-w-[90px] rounded border border-neutral-300 bg-white px-2 py-1 text-xs text-neutral-900 focus:border-blue-600 focus:outline-none"
+                            />
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          );
+        })()}
       </div>
     );
   };
@@ -1388,33 +1582,33 @@ export const TimesheetsPage: React.FC = () => {
   return (
     <div className="space-y-4">
       {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-bold text-neutral-900">Timesheets</h1>
-          <p className="text-xs text-neutral-500 mt-0.5">
-            Employee-wise timesheet listing, client-configured formats, and draft distribution.
-          </p>
-        </div>
+      <div>
+        <h1 className="text-xl font-bold text-neutral-900">Timesheets</h1>
+        <p className="text-xs text-neutral-500 mt-0.5">
+          Employee-wise timesheet listing, client-configured formats, and draft distribution.
+        </p>
+      </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {/* Search Input */}
-          <div className="relative">
-            <Search className="w-3.5 h-3.5 text-neutral-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search ID, name, client..."
-              className="w-48 rounded border border-neutral-300 bg-white pl-8 pr-2.5 py-1.5 text-xs text-neutral-900 focus:border-blue-600 focus:outline-none"
-            />
-          </div>
+      {/* Full-width Toolbar */}
+      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white p-2.5 shadow-sm">
+        {/* Search Input */}
+        <div className="relative flex-1 min-w-[220px]">
+          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search ID, name, client..."
+            className="h-9 w-full rounded-lg border border-slate-200 bg-white pl-8 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
+          />
+        </div>
 
           <button
             type="button"
             onClick={handleToggleFilter}
-            className="inline-flex items-center gap-1.5 rounded border border-neutral-300 bg-white px-3 py-1.5 text-xs font-medium text-neutral-800 hover:bg-neutral-50"
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors"
           >
-            <Calendar className="w-3.5 h-3.5 text-neutral-500" />
+            <Calendar className="w-3.5 h-3.5 text-slate-500" />
             <span>{formatMonthLabel(selectedMonth)}</span>
           </button>
 
@@ -1423,10 +1617,10 @@ export const TimesheetsPage: React.FC = () => {
             <button
               type="button"
               onClick={handleToggleFilter}
-              className={`inline-flex items-center gap-1.5 rounded border px-3 py-1.5 text-xs font-medium transition-colors ${
+              className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors ${
                 filterOpen || activeFilterCount > 0
                   ? 'border-blue-300 bg-blue-50 text-blue-700'
-                  : 'border-neutral-300 bg-white text-neutral-800 hover:bg-neutral-50'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
               }`}
             >
               <Filter className="w-3.5 h-3.5" />
@@ -1621,16 +1815,16 @@ export const TimesheetsPage: React.FC = () => {
           <button
             type="button"
             onClick={handleExportExcel}
-            className="inline-flex items-center gap-1.5 rounded border border-neutral-300 bg-white px-3 py-1.5 text-xs font-medium text-neutral-800 hover:bg-neutral-50"
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors"
           >
-            <Download className="w-3.5 h-3.5 text-neutral-600" />
+            <Download className="w-3.5 h-3.5 text-slate-500" />
             Export Excel
           </button>
 
           <button
             type="button"
             onClick={handleOpenBulkSend}
-            className="inline-flex items-center gap-1.5 rounded bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 text-xs font-medium text-white hover:bg-blue-700 transition-colors"
           >
             <Send className="w-3.5 h-3.5" />
             Generate &amp; Send Drafts
@@ -1640,7 +1834,6 @@ export const TimesheetsPage: React.FC = () => {
               </span>
             )}
           </button>
-        </div>
       </div>
 
       {/* 4 Format Tabs above Table */}
@@ -1876,61 +2069,81 @@ export const TimesheetsPage: React.FC = () => {
                             )}
                             <button
                               type="button"
-                              onClick={() =>
-                                setOpenActionMenuEmpId((prev) =>
-                                  prev === emp.id ? null : emp.id,
-                                )
-                              }
+                              onClick={(e) => {
+                                if (openActionMenuEmpId === emp.id) {
+                                  setOpenActionMenuEmpId(null);
+                                } else {
+                                  const rect = e.currentTarget.getBoundingClientRect();
+                                  const menuHeight = 116;
+                                  const openUp =
+                                    rect.bottom + menuHeight > window.innerHeight - 12;
+                                  setActionMenuPos({
+                                    top: openUp
+                                      ? Math.max(12, rect.top - menuHeight - 4)
+                                      : rect.bottom + 4,
+                                    right: Math.max(12, window.innerWidth - rect.right),
+                                  });
+                                  setOpenActionMenuEmpId(emp.id);
+                                }
+                              }}
                               aria-label={`Actions for ${fullName}`}
                               className="inline-flex items-center justify-center rounded border border-neutral-200 bg-white p-1.5 text-neutral-600 hover:bg-neutral-50 hover:text-neutral-900"
                             >
                               <MoreVertical className="w-3.5 h-3.5" />
                             </button>
 
-                            {openActionMenuEmpId === emp.id && (
-                              <>
-                                <div
-                                  className="fixed inset-0 z-30"
-                                  onClick={() => setOpenActionMenuEmpId(null)}
-                                  aria-hidden="true"
-                                />
-                                <div className="absolute right-0 top-full mt-1 z-40 w-40 rounded-md border border-neutral-200 bg-white py-1 shadow-lg text-left">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setOpenActionMenuEmpId(null);
-                                      setProfileEmployee(emp);
+                            {openActionMenuEmpId === emp.id &&
+                              createPortal(
+                                <>
+                                  <div
+                                    className="fixed inset-0 z-40"
+                                    onClick={() => setOpenActionMenuEmpId(null)}
+                                    aria-hidden="true"
+                                  />
+                                  <div
+                                    style={{
+                                      top: `${actionMenuPos.top}px`,
+                                      right: `${actionMenuPos.right}px`,
                                     }}
-                                    className="flex w-full items-center gap-2 px-3 py-1.5 text-xs text-neutral-700 hover:bg-neutral-50"
+                                    className="fixed z-50 w-40 rounded-md border border-neutral-200 bg-white py-1 shadow-lg text-left"
                                   >
-                                    <Eye className="w-3.5 h-3.5 text-neutral-500" />
-                                    View
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setOpenActionMenuEmpId(null);
-                                      handleOpenReminder(emp);
-                                    }}
-                                    className="flex w-full items-center gap-2 px-3 py-1.5 text-xs text-neutral-700 hover:bg-neutral-50"
-                                  >
-                                    <Bell className="w-3.5 h-3.5 text-amber-600" />
-                                    Set Reminder
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setOpenActionMenuEmpId(null);
-                                      handleOpenSingleSend(emp.id, true);
-                                    }}
-                                    className="flex w-full items-center gap-2 px-3 py-1.5 text-xs text-blue-700 hover:bg-blue-50"
-                                  >
-                                    <RefreshCw className="w-3.5 h-3.5 text-blue-600" />
-                                    Resend
-                                  </button>
-                                </div>
-                              </>
-                            )}
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setOpenActionMenuEmpId(null);
+                                        setProfileEmployee(emp);
+                                      }}
+                                      className="flex w-full items-center gap-2 px-3 py-1.5 text-xs text-neutral-700 hover:bg-neutral-50"
+                                    >
+                                      <Eye className="w-3.5 h-3.5 text-neutral-500" />
+                                      View
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setOpenActionMenuEmpId(null);
+                                        handleOpenReminder(emp);
+                                      }}
+                                      className="flex w-full items-center gap-2 px-3 py-1.5 text-xs text-neutral-700 hover:bg-neutral-50"
+                                    >
+                                      <Bell className="w-3.5 h-3.5 text-amber-600" />
+                                      Set Reminder
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setOpenActionMenuEmpId(null);
+                                        handleOpenSingleSend(emp.id, true);
+                                      }}
+                                      className="flex w-full items-center gap-2 px-3 py-1.5 text-xs text-blue-700 hover:bg-blue-50"
+                                    >
+                                      <RefreshCw className="w-3.5 h-3.5 text-blue-600" />
+                                      Resend
+                                    </button>
+                                  </div>
+                                </>,
+                                document.body,
+                              )}
                           </div>
                         </td>
                       </tr>
@@ -1938,7 +2151,7 @@ export const TimesheetsPage: React.FC = () => {
                       {isExpanded && (
                         <tr className="bg-neutral-50/80">
                           <td colSpan={8} className="p-4 border-t border-neutral-200">
-                            <div className="space-y-4">
+                            <div className="w-0 min-w-full space-y-4">
                               {meta.formatCategory === 'Normal' &&
                                 renderNormalSection(emp, meta.normalTs)}
 
@@ -2166,21 +2379,34 @@ export const TimesheetsPage: React.FC = () => {
               </div>
             </div>
 
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-neutral-100">
-              <button
-                type="button"
-                onClick={() => setReminderTarget(null)}
-                className="rounded border border-neutral-300 bg-white px-3 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className="inline-flex items-center gap-1.5 rounded bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
-              >
-                <Bell className="w-3.5 h-3.5" />
-                Send Reminder
-              </button>
+            <div className="flex items-center justify-between gap-2 pt-2 border-t border-neutral-100">
+              <div>
+                {remindersByKey[`${reminderTarget.id}:${selectedMonth}`] && (
+                  <button
+                    type="button"
+                    onClick={handleClearReminder}
+                    className="rounded border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-100"
+                  >
+                    Remove Reminder
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setReminderTarget(null)}
+                  className="rounded border border-neutral-300 bg-white px-3 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1.5 rounded bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
+                >
+                  <Bell className="w-3.5 h-3.5" />
+                  Send Reminder
+                </button>
+              </div>
             </div>
           </form>
         </div>

@@ -1,7 +1,9 @@
 import React, { useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
   Building2,
+  CheckCircle2,
   Download,
   Eye,
   FileSpreadsheet,
@@ -41,27 +43,39 @@ function getTemplateDateBounds(tpl: ClientTimesheetTemplate): {
       endDate: formatDate(tpl.endDate),
     };
   }
-  if (tpl.month) {
-    const [yStr, mStr] = tpl.month.split('-');
-    const year = Number(yStr) || 2026;
-    const monthIdx0 = (Number(mStr) || 1) - 1;
-    const days = getMonthDaysCount(year, monthIdx0);
-    return {
-      startDate: formatDate(`${tpl.month}-01`),
-      endDate: formatDate(`${tpl.month}-${String(days).padStart(2, '0')}`),
-    };
-  }
-  return { startDate: '—', endDate: '—' };
+  const fallbackMonth =
+    tpl.month ||
+    (tpl.createdAt && /^\d{4}-\d{2}/.test(tpl.createdAt)
+      ? tpl.createdAt.slice(0, 7)
+      : '2026-12');
+  const [yStr, mStr] = fallbackMonth.split('-');
+  const year = Number(yStr) || 2026;
+  const monthIdx0 = (Number(mStr) || 1) - 1;
+  const days = getMonthDaysCount(year, monthIdx0);
+  return {
+    startDate: formatDate(`${fallbackMonth}-01`),
+    endDate: formatDate(`${fallbackMonth}-${String(days).padStart(2, '0')}`),
+  };
 }
 
 export const ClientTimesheetPage: React.FC = () => {
-  const { state, pushToast, saveClientTemplate, deleteClientTemplate } = useHRMS();
+  const {
+    state,
+    pushToast,
+    saveClientTemplate,
+    deleteClientTemplate,
+    setActiveClientTemplate,
+  } = useHRMS();
 
   const [search, setSearch] = useState('');
   const [clientFilter, setClientFilter] = useState<string>('All');
   const [statusFilter, setStatusFilter] = useState<'All' | 'Active' | 'Inactive'>('All');
   const [selectedTemplateIds, setSelectedTemplateIds] = useState<string[]>([]);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [menuPos, setMenuPos] = useState<{ top: number; right: number }>({
+    top: 0,
+    right: 24,
+  });
 
   // Upload / Replace Template Modal state
   const [uploadOpen, setUploadOpen] = useState(false);
@@ -98,10 +112,7 @@ export const ClientTimesheetPage: React.FC = () => {
           tpl.templateName.toLowerCase().includes(q)
         );
       })
-      .sort((a, b) => {
-        if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
-        return b.updatedAt.localeCompare(a.updatedAt);
-      });
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }, [state.clientTemplates, clientFilter, statusFilter, search]);
 
   const allSelected =
@@ -368,7 +379,7 @@ export const ClientTimesheetPage: React.FC = () => {
         <button
           type="button"
           onClick={() => openUploadModal()}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
+          className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 text-xs font-medium text-white hover:bg-blue-700 transition-colors"
         >
           <Upload className="w-3.5 h-3.5" />
           Upload Excel Template
@@ -376,15 +387,15 @@ export const ClientTimesheetPage: React.FC = () => {
       </div>
 
       {/* Controls */}
-      <div className="flex flex-wrap items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 shadow-sm">
-        <div className="relative flex-1 min-w-[200px] max-w-xs">
-          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white p-2.5 shadow-sm">
+        <div className="relative flex-1 min-w-[200px]">
+          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search Client ID, name, or template..."
-            className="w-full rounded-lg border border-slate-200 bg-white pl-8 pr-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
+            className="h-9 w-full rounded-lg border border-slate-200 bg-white pl-8 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
           />
         </div>
 
@@ -392,7 +403,7 @@ export const ClientTimesheetPage: React.FC = () => {
           value={clientFilter}
           onChange={(e) => setClientFilter(e.target.value)}
           aria-label="Filter by client"
-          className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-blue-600 focus:outline-none"
+          className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:border-blue-600 focus:outline-none"
         >
           <option value="All">Client: All clients</option>
           {state.clients.map((c) => (
@@ -406,7 +417,7 @@ export const ClientTimesheetPage: React.FC = () => {
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value as 'All' | 'Active' | 'Inactive')}
           aria-label="Filter by template status"
-          className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-blue-600 focus:outline-none"
+          className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:border-blue-600 focus:outline-none"
         >
           <option value="All">Template Status: All</option>
           <option value="Active">Active</option>
@@ -503,71 +514,106 @@ export const ClientTimesheetPage: React.FC = () => {
                         <div className="relative inline-block">
                           <button
                             type="button"
-                            onClick={() =>
-                              setOpenMenuId((prev) => (prev === tpl.id ? null : tpl.id))
-                            }
+                            onClick={(e) => {
+                              if (openMenuId === tpl.id) {
+                                setOpenMenuId(null);
+                              } else {
+                                const rect = e.currentTarget.getBoundingClientRect();
+                                const menuHeight = tpl.isActive ? 148 : 182;
+                                const openUp =
+                                  rect.bottom + menuHeight > window.innerHeight - 12;
+                                setMenuPos({
+                                  top: openUp
+                                    ? Math.max(12, rect.top - menuHeight - 4)
+                                    : rect.bottom + 4,
+                                  right: Math.max(12, window.innerWidth - rect.right),
+                                });
+                                setOpenMenuId(tpl.id);
+                              }
+                            }}
                             aria-label={`Actions for ${tpl.templateName}`}
                             className="inline-flex items-center justify-center rounded border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-50 hover:text-slate-900"
                           >
                             <MoreVertical className="w-3.5 h-3.5" />
                           </button>
 
-                          {openMenuId === tpl.id && (
-                            <>
-                              <div
-                                className="fixed inset-0 z-30"
-                                onClick={() => setOpenMenuId(null)}
-                                aria-hidden="true"
-                              />
-                              <div className="absolute right-0 top-full mt-1 z-40 w-36 rounded-md border border-slate-200 bg-white py-1 shadow-lg text-left">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setOpenMenuId(null);
-                                    setPreviewTemplate(tpl);
-                                    setPreviewSheetIdx(0);
+                          {openMenuId === tpl.id &&
+                            createPortal(
+                              <>
+                                <div
+                                  className="fixed inset-0 z-40"
+                                  onClick={() => setOpenMenuId(null)}
+                                  aria-hidden="true"
+                                />
+                                <div
+                                  style={{
+                                    top: `${menuPos.top}px`,
+                                    right: `${menuPos.right}px`,
                                   }}
-                                  className="flex w-full items-center gap-2 px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50"
+                                  className="fixed z-50 w-36 rounded-md border border-slate-200 bg-white py-1 shadow-lg text-left"
                                 >
-                                  <Eye className="w-3.5 h-3.5 text-slate-500" />
-                                  View
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setOpenMenuId(null);
-                                    handleDownloadTemplate(tpl);
-                                  }}
-                                  className="flex w-full items-center gap-2 px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50"
-                                >
-                                  <Download className="w-3.5 h-3.5 text-slate-500" />
-                                  Download
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setOpenMenuId(null);
-                                    openUploadModal(tpl);
-                                  }}
-                                  className="flex w-full items-center gap-2 px-3 py-1.5 text-xs text-blue-700 hover:bg-blue-50"
-                                >
-                                  <RefreshCw className="w-3.5 h-3.5 text-blue-600" />
-                                  Replace
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setOpenMenuId(null);
-                                    setDeleteTarget(tpl);
-                                  }}
-                                  className="flex w-full items-center gap-2 px-3 py-1.5 text-xs text-red-600 hover:bg-red-50"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                  Delete
-                                </button>
-                              </div>
-                            </>
-                          )}
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setOpenMenuId(null);
+                                      setPreviewTemplate(tpl);
+                                      setPreviewSheetIdx(0);
+                                    }}
+                                    className="flex w-full items-center gap-2 px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50"
+                                  >
+                                    <Eye className="w-3.5 h-3.5 text-slate-500" />
+                                    View
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setOpenMenuId(null);
+                                      handleDownloadTemplate(tpl);
+                                    }}
+                                    className="flex w-full items-center gap-2 px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50"
+                                  >
+                                    <Download className="w-3.5 h-3.5 text-slate-500" />
+                                    Download
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setOpenMenuId(null);
+                                      openUploadModal(tpl);
+                                    }}
+                                    className="flex w-full items-center gap-2 px-3 py-1.5 text-xs text-blue-700 hover:bg-blue-50"
+                                  >
+                                    <RefreshCw className="w-3.5 h-3.5 text-blue-600" />
+                                    Replace
+                                  </button>
+                                  {!tpl.isActive && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setOpenMenuId(null);
+                                        setActiveClientTemplate(tpl.id);
+                                      }}
+                                      className="flex w-full items-center gap-2 px-3 py-1.5 text-xs text-emerald-700 hover:bg-emerald-50"
+                                    >
+                                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                                      Make Active
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setOpenMenuId(null);
+                                      setDeleteTarget(tpl);
+                                    }}
+                                    className="flex w-full items-center gap-2 px-3 py-1.5 text-xs text-red-600 hover:bg-red-50"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                    Delete
+                                  </button>
+                                </div>
+                              </>,
+                              document.body,
+                            )}
                         </div>
                       </td>
                     </tr>

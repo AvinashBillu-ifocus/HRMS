@@ -193,10 +193,12 @@ interface HRMSContextValue {
   saveClientTimesheetDraft: (
     submissionId: string,
     rows: Record<string, string | number>[],
+    gridRows?: (string | number)[][],
   ) => void;
   submitClientTimesheet: (
     submissionId: string,
     rows: Record<string, string | number>[],
+    gridRows?: (string | number)[][],
   ) => { success: boolean; error?: string };
   reviewClientTimesheetFinance: (
     submissionId: string,
@@ -3184,11 +3186,19 @@ function LoadedHRMSProvider({ initial, children }: { initial: HRMSState; childre
       const nowIso = new Date().toISOString();
       setState((prev) => ({
         ...prev,
-        clientTemplates: prev.clientTemplates.map((t) =>
-          t.clientId === target.clientId
-            ? { ...t, isActive: t.id === templateId, updatedAt: t.id === templateId ? nowIso : t.updatedAt }
-            : t,
-        ),
+        clientTemplates: prev.clientTemplates.map((t) => {
+          if (t.id === templateId) {
+            return { ...t, isActive: true, updatedAt: nowIso };
+          }
+          if (
+            t.clientId === target.clientId &&
+            t.clientName.toLowerCase() === target.clientName.toLowerCase() &&
+            t.templateName.toLowerCase() === target.templateName.toLowerCase()
+          ) {
+            return { ...t, isActive: false };
+          }
+          return t;
+        }),
       }));
       pushToast(
         'success',
@@ -3340,6 +3350,10 @@ function LoadedHRMSProvider({ initial, children }: { initial: HRMSState; childre
       };
 
       const toCreate: ClientTimesheetSubmission[] = [];
+      const initialGridRows =
+        primarySheet.rawRows && primarySheet.rawRows.length > 0
+          ? primarySheet.rawRows.map((r) => [...r])
+          : undefined;
       for (const emp of targetEmployees) {
         if (existingKeys.has(emp.id)) continue;
         const fullName = getFullName(emp);
@@ -3357,6 +3371,7 @@ function LoadedHRMSProvider({ initial, children }: { initial: HRMSState; childre
           reportingManager: client.defaultReportingManager || emp.reportingManager,
           status: 'Draft',
           rows: buildInitialRows(emp.id, fullName, emp.employeeId),
+          gridRows: initialGridRows ? initialGridRows.map((r) => [...r]) : undefined,
           submittedByEmployeeId: emp.employeeId,
           submittedByEmployeeName: fullName,
           createdAt: nowIso,
@@ -3398,12 +3413,18 @@ function LoadedHRMSProvider({ initial, children }: { initial: HRMSState; childre
   );
 
   const saveClientTimesheetDraft = useCallback(
-    (submissionId: string, rows: Record<string, string | number>[]) => {
+    (
+      submissionId: string,
+      rows: Record<string, string | number>[],
+      gridRows?: (string | number)[][],
+    ) => {
       const nowIso = new Date().toISOString();
       setState((prev) => ({
         ...prev,
         clientTimesheetSubmissions: prev.clientTimesheetSubmissions.map((s) =>
-          s.id === submissionId ? { ...s, rows, updatedAt: nowIso } : s,
+          s.id === submissionId
+            ? { ...s, rows, ...(gridRows ? { gridRows } : {}), updatedAt: nowIso }
+            : s,
         ),
       }));
       pushToast('success', 'Client timesheet draft saved');
@@ -3415,9 +3436,61 @@ function LoadedHRMSProvider({ initial, children }: { initial: HRMSState; childre
     (
       submissionId: string,
       rows: Record<string, string | number>[],
+      gridRows?: (string | number)[][],
     ): { success: boolean; error?: string } => {
       const target = state.clientTimesheetSubmissions.find((s) => s.id === submissionId);
       if (!target) return { success: false, error: 'Submission not found.' };
+
+      const tpl = state.clientTemplates.find((t) => t.id === target.templateId);
+      const primarySheet = tpl?.sheets[0];
+
+      if (gridRows && gridRows.length > 0) {
+        const baseRows = primarySheet?.rawRows ?? [];
+        let hasFilledEntry = false;
+        for (let r = 0; r < gridRows.length; r++) {
+          const row = gridRows[r] ?? [];
+          const baseRow = baseRows[r] ?? [];
+          for (let c = 0; c < row.length; c++) {
+            const val = String(row[c] ?? '').trim();
+            const baseVal = String(baseRow[c] ?? '').trim();
+            if (val !== '' && val !== baseVal) {
+              hasFilledEntry = true;
+              break;
+            }
+          }
+          if (hasFilledEntry) break;
+        }
+        if (!hasFilledEntry) {
+          pushToast(
+            'error',
+            'Cannot submit empty timesheet',
+            'Please fill in your timesheet entries before submitting to Finance Validation.',
+          );
+          return {
+            success: false,
+            error: 'Please fill in your timesheet entries before submitting.',
+          };
+        }
+      } else if (primarySheet) {
+        const editableCols = primarySheet.columns.filter((c) => c.mode === 'editable');
+        const hasAnyFilled =
+          editableCols.length === 0 ||
+          rows.some((r) =>
+            editableCols.some((c) => String(r[c.header] ?? '').trim() !== ''),
+          );
+        if (!hasAnyFilled) {
+          pushToast(
+            'error',
+            'Cannot submit empty timesheet',
+            'Please fill in your timesheet entries before submitting to Finance Validation.',
+          );
+          return {
+            success: false,
+            error: 'Please fill in your timesheet entries before submitting.',
+          };
+        }
+      }
+
       const nowIso = new Date().toISOString();
       setState((prev) => ({
         ...prev,
@@ -3426,6 +3499,7 @@ function LoadedHRMSProvider({ initial, children }: { initial: HRMSState; childre
             ? {
                 ...s,
                 rows,
+                ...(gridRows ? { gridRows } : {}),
                 status: 'Employee Submitted',
                 submittedByEmployeeId: s.employeeId,
                 submittedByEmployeeName: s.employeeName,
@@ -3442,7 +3516,7 @@ function LoadedHRMSProvider({ initial, children }: { initial: HRMSState; childre
       );
       return { success: true };
     },
-    [state.clientTimesheetSubmissions, pushToast],
+    [state.clientTimesheetSubmissions, state.clientTemplates, pushToast],
   );
 
   const reviewClientTimesheetFinance = useCallback(

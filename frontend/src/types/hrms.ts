@@ -566,6 +566,7 @@ export interface ClientTimesheetSubmission {
   reportingManager: string;
   status: TimesheetStatus;
   rows: Record<string, string | number>[];
+  gridRows?: (string | number)[][];
   submittedByEmployeeId: string;
   submittedByEmployeeName: string;
   submittedAt?: string;
