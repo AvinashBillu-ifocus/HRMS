@@ -1,7 +1,8 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
-import { Bell, ChevronDown, Download, Eye, Pencil, Plus, Search, Trash2 } from 'lucide-react';
+import { Bell, ChevronDown, Download, Eye, Pencil, Plus, RefreshCw, Search, Trash2, User } from 'lucide-react';
+import { CandidateProfile } from '../components/offered/CandidateProfile';
 import { useHRMS } from '../context/HRMSContext';
 import type { OfferedCandidate } from '../types/hrms';
 import { formatDate, getFullName } from '../utils/formatters';
@@ -190,6 +191,7 @@ export const OfferedCandidatesPage: React.FC = () => {
 
   const [formOpen, setFormOpen] = useState(false);
   const [editingCandidate, setEditingCandidate] = useState<OfferedCandidate | null>(null);
+  const [profile, setProfile] = useState<OfferedCandidate | null>(null);
   const [deletingCandidate, setDeletingCandidate] = useState<OfferedCandidate | null>(null);
 
   const designations = useMemo(() => {
@@ -205,12 +207,6 @@ export const OfferedCandidatesPage: React.FC = () => {
 
   const filteredCandidates = useMemo(() => {
     const q = search.trim().toLowerCase();
-    const statusOrder: Record<string, number> = {
-      'Generate Letter': 0,
-      Send: 1,
-      'Awaiting Response': 2,
-      Rejected: 3,
-    };
 
     return state.offeredCandidates
       .filter((c) => {
@@ -229,9 +225,12 @@ export const OfferedCandidatesPage: React.FC = () => {
         return matchesSearch && matchesStatus && matchesDesignation;
       })
       .sort((a, b) => {
-        const orderA = statusOrder[getDisplayStatus(a)] ?? 99;
-        const orderB = statusOrder[getDisplayStatus(b)] ?? 99;
-        return orderA - orderB;
+        const aRejected = getDisplayStatus(a) === 'Rejected' ? 1 : 0;
+        const bRejected = getDisplayStatus(b) === 'Rejected' ? 1 : 0;
+        if (aRejected !== bRejected) return aRejected - bRejected;
+        const timeA = new Date(a.updatedAt || a.createdAt).getTime();
+        const timeB = new Date(b.updatedAt || b.createdAt).getTime();
+        return timeB - timeA;
       });
   }, [state.offeredCandidates, search, statusFilter, designationFilter]);
 
@@ -270,7 +269,19 @@ export const OfferedCandidatesPage: React.FC = () => {
   };
 
   const buildRowActions = (candidate: OfferedCandidate): ActionMenuItem[] => {
-    const items: ActionMenuItem[] = [];
+    const items: ActionMenuItem[] = [{
+      label: 'View Profile',
+      icon: <User className="size-3.5" />,
+      onClick: () => setProfile(candidate),
+    }];
+
+    if (candidate.status === 'Rejected') {
+      items.push({
+        label: 'Regenerate & Send Offer',
+        icon: <RefreshCw className="size-3.5" />,
+        onClick: () => navigate(`/offered-candidates/${candidate.id}/generate-letter`),
+      });
+    }
 
     if (candidate.generatedOffer) {
       items.push({
@@ -370,7 +381,7 @@ export const OfferedCandidatesPage: React.FC = () => {
           className="inline-flex items-center gap-1.5 rounded bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700"
         >
           <Plus className="w-3.5 h-3.5" />
-          Add Offered Candidate
+          Add Offered Employee
         </button>
       </div>
 
@@ -527,6 +538,7 @@ export const OfferedCandidatesPage: React.FC = () => {
                       {showCol('actions') && (
                         <td className="px-3 py-2.5 text-right whitespace-nowrap">
                           <ActionMenu
+                            menuWidth={isRejected ? 224 : undefined}
                             ariaLabel={`Actions for ${getFullName(candidate)}`}
                             items={buildRowActions(candidate)}
                           />
@@ -551,6 +563,14 @@ export const OfferedCandidatesPage: React.FC = () => {
           }}
         />
       </div>
+
+      {profile && (
+        <CandidateProfile
+          candidate={profile}
+          status={getDisplayStatus(profile)}
+          onClose={() => setProfile(null)}
+        />
+      )}
 
       {/* Add / Edit Drawer */}
       <CandidateFormDrawer

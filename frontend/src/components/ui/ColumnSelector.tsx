@@ -42,32 +42,34 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
       </button>
 
       {open && (
-        <div className="absolute right-0 mt-1 z-30 w-48 rounded-md border border-neutral-200 bg-white py-1.5 shadow-lg">
+        <div className="absolute right-0 mt-1 z-30 w-[360px] rounded-md border border-neutral-200 bg-white py-1.5 shadow-lg">
           <div className="px-3 py-1 text-[11px] font-semibold uppercase tracking-wide text-neutral-500">
             Toggle Columns
           </div>
-          {columns.map((col) => {
-            const checked = visibleKeys.includes(col.key);
-            return (
-              <label
-                key={col.key}
-                className={`flex items-center gap-2 px-3 py-1.5 text-xs ${
-                  col.required
-                    ? 'cursor-not-allowed text-neutral-400'
-                    : 'cursor-pointer text-neutral-800 hover:bg-neutral-50'
-                }`}
-              >
-                <input
-                  type="checkbox"
-                  checked={checked}
-                  disabled={col.required}
-                  onChange={() => !col.required && onToggle(col.key)}
-                  className="rounded border-neutral-300 accent-blue-600"
-                />
-                <span>{col.label}</span>
-              </label>
-            );
-          })}
+          <div className="grid grid-cols-2 gap-x-1 px-1.5 max-h-80 overflow-y-auto">
+            {columns.map((col) => {
+              const checked = visibleKeys.includes(col.key);
+              return (
+                <label
+                  key={col.key}
+                  className={`flex items-center gap-2 rounded px-2 py-1.5 text-xs ${
+                    col.required
+                      ? 'cursor-not-allowed text-neutral-400'
+                      : 'cursor-pointer text-neutral-800 hover:bg-neutral-50'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    disabled={col.required}
+                    onChange={() => !col.required && onToggle(col.key)}
+                    className="shrink-0 rounded border-neutral-300 accent-blue-600"
+                  />
+                  <span className="truncate">{col.label}</span>
+                </label>
+              );
+            })}
+          </div>
         </div>
       )}
     </div>

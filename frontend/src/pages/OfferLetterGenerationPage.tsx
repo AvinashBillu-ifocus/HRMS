@@ -23,6 +23,7 @@ import {
   Plus,
 } from 'lucide-react';
 import { useHRMS } from '../context/HRMSContext';
+import { generateOfferNumber } from '../services/storageService';
 import type { OfferLetterDraft, OfferedCandidate } from '../types/hrms';
 import { convertAmountToIndianWords } from '../utils/numberToWords';
 import { formatINR, getFullName } from '../utils/formatters';
@@ -61,7 +62,7 @@ const DEFAULT_DOCUMENTS = [
   'Alternative Address and Emergency Contact Details',
 ];
 
-function createDraft(candidate: OfferedCandidate): OfferLetterDraft {
+function createDraft(candidate: OfferedCandidate, newReference?: string): OfferLetterDraft {
   const sanitizeOfferReference = (value: string) => {
     const match = value.match(/IFS\/HR\/\d{4}\/OL-\d{3}/i);
     return match ? match[0].toUpperCase() : value.replace(/HeaderValue/gi, '').trim();
@@ -85,8 +86,8 @@ function createDraft(candidate: OfferedCandidate): OfferLetterDraft {
       signatoryDesignation: 'HR Lead',
     },
   });
-  if (candidate.offerDraft) return applyOfficialDefaults(candidate.offerDraft);
-  if (candidate.id && typeof localStorage !== 'undefined') {
+  if (!newReference && candidate.offerDraft) return applyOfficialDefaults(candidate.offerDraft);
+  if (!newReference && candidate.id && typeof localStorage !== 'undefined') {
     try {
       const saved = localStorage.getItem(`ifocus_offer_draft_${candidate.id}`);
       if (saved) return applyOfficialDefaults(JSON.parse(saved) as OfferLetterDraft);
@@ -100,8 +101,8 @@ function createDraft(candidate: OfferedCandidate): OfferLetterDraft {
   const specialAllowance = Math.max(0, Math.round(monthly - basic - hra));
   const annualCtcWords = convertAmountToIndianWords(candidate.annualCtc);
   return {
-    offerReference: sanitizeOfferReference(candidate.offerNumber),
-    offerDate: candidate.offerLetterDate,
+    offerReference: newReference || sanitizeOfferReference(candidate.offerNumber),
+    offerDate: newReference ? new Date().toLocaleDateString('sv-SE') : candidate.offerLetterDate,
     salutation: candidate.salutation,
     candidateName: getFullName(candidate),
     relationshipType: 'S/O',
@@ -171,8 +172,10 @@ export const OfferLetterGenerationPage: React.FC = () => {
     [state.offeredCandidates, id],
   );
   const [activeTab, setActiveTab] = useState<TabName>('Candidate & Offer');
+  const regenerating = candidate?.status === 'Rejected';
+  const [generating, setGenerating] = useState(false);
   const [draft, setDraft] = useState<OfferLetterDraft>(() =>
-    candidate ? createDraft(candidate) : createDraft({
+    candidate ? createDraft(candidate, regenerating ? generateOfferNumber(state.counters.offerSeq) : undefined) : createDraft({
       id: '',
       candidateId: '',
       salutation: 'Mr.',
@@ -207,10 +210,10 @@ export const OfferLetterGenerationPage: React.FC = () => {
   const textLayerRefs = useRef<Array<HTMLDivElement | null>>([]);
 
   useEffect(() => {
-    if (id) {
+    if (id && !regenerating) {
       localStorage.setItem(`ifocus_offer_draft_${id}`, JSON.stringify(draft));
     }
-  }, [draft, id]);
+  }, [draft, id, regenerating]);
 
   if (!candidate) {
     return (
@@ -455,8 +458,7 @@ export const OfferLetterGenerationPage: React.FC = () => {
         renderedHtml: previewUrl || '',
         updatedAt: new Date().toISOString(),
       };
-      setDraft(finalDraft);
-      saveOfferDraft(candidate.id, finalDraft);
+      setGenerating(true);
 
       const response = await fetch('/api/offers/generate', {
         method: 'POST',
@@ -470,11 +472,8 @@ export const OfferLetterGenerationPage: React.FC = () => {
       if (!response.ok || !result.success) {
         throw new Error(result.error || 'Unable to generate the offer letter PDF.');
       }
-      pushToast(
-        'success',
-        'Offer Letter Generated',
-        `Offer letter generated successfully for ${candidate.firstName} ${candidate.lastName}.`,
-      );
+      const saved = saveOfferDraft(candidate.id, finalDraft);
+      if (!saved.success) throw new Error(saved.error);
       navigate('/offered-candidates');
     } catch (error) {
       pushToast(
@@ -482,6 +481,8 @@ export const OfferLetterGenerationPage: React.FC = () => {
         'Offer Letter Generation Failed',
         error instanceof Error ? error.message : 'Unable to generate the offer letter PDF.',
       );
+    } finally {
+      setGenerating(false);
     }
   };
 
@@ -516,6 +517,7 @@ export const OfferLetterGenerationPage: React.FC = () => {
           <button
             type="button"
             onClick={handleGenerate}
+            disabled={generating}
             className="h-9 inline-flex items-center gap-1.5 rounded bg-blue-600 px-4 text-xs font-medium text-white hover:bg-blue-700"
           >
             <FileText className="h-3.5 w-3.5" /> Generate Offer Letter

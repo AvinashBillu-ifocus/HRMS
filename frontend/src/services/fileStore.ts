@@ -1,3 +1,5 @@
+import { onboardingFormUrl } from '../templates/onboardingForms';
+
 /**
  * Minimal IndexedDB-backed binary file store for frontend-only document uploads.
  * Metadata is stored separately in localStorage inside HRMSState.
@@ -112,6 +114,14 @@ export async function downloadFileById(
   fallbackName: string,
   fallbackContent: string,
 ): Promise<void> {
+  const formUrl = !fileId && onboardingFormUrl(fallbackName);
+  if (formUrl) {
+    const link = document.createElement('a');
+    link.href = formUrl;
+    link.download = fallbackName;
+    link.click();
+    return;
+  }
   if (fileId) {
     const record = await getFileFromStore(fileId);
     if (record) {
