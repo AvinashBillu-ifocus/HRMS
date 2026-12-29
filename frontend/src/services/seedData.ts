@@ -1,8 +1,54 @@
-import type { HRMSState, JoiningCandidate, OfferedCandidate } from '../types/hrms';
-import { REQUIRED_ONBOARDING_FORMS } from '../templates/offerLetterTemplate';
-import { masterEmployeesSeed, clientsSeed, purchaseOrdersSeed } from '../data/workbookSeed';
-import type { ClientTimesheetSubmission, ClientTimesheetTemplate, TimesheetEntryCode, TimesheetRecord } from '../types/hrms';
+import type {
+  ClientTimesheetSubmission,
+  ClientTimesheetTemplate,
+  HRMSState,
+  JoiningCandidate,
+  OfferedCandidate,
+  TimesheetEntryCode,
+  TimesheetRecord,
+} from '../types/hrms';
+import { convertAmountToIndianWords } from '../utils/numberToWords';
 import { getMonthWorkingDates } from '../utils/timesheetUtils';
+import {
+  populateEmploymentLetterTemplate,
+  populateOfferTemplate,
+  REQUIRED_ONBOARDING_FORMS,
+} from '../templates/offerLetterTemplate';
+import { buildEmploymentPdfFileName, buildOfferPdfFileName } from './pdfService';
+
+function getTomorrowDobIso(birthYear: number): string {
+  const tomorrow = new Date();
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  const mm = String(tomorrow.getMonth() + 1).padStart(2, '0');
+  const dd = String(tomorrow.getDate()).padStart(2, '0');
+  return `${birthYear}-${mm}-${dd}`;
+}
+
+function getTodayIso(): string {
+  const now = new Date();
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const dd = String(now.getDate()).padStart(2, '0');
+  return `${now.getFullYear()}-${mm}-${dd}`;
+}
+
+function getDateOffsetIso(daysFromToday: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + daysFromToday);
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${d.getFullYear()}-${mm}-${dd}`;
+}
+
+function buildGeneratedOffer(candidate: OfferedCandidate) {
+  const text = populateOfferTemplate(candidate);
+  return {
+    offerNumber: candidate.offerNumber,
+    generatedAt: new Date(Date.now() - 26 * 60 * 60 * 1000).toISOString(),
+    renderedHtml: text,
+    renderedText: text,
+    fileName: buildOfferPdfFileName(candidate),
+  };
+}
 
 function buildSeedTimesheetEntries(
   month: string,
@@ -225,19 +271,565 @@ export function createSeedState(): HRMSState {
   const now = new Date();
   const hoursAgo = (h: number) => new Date(now.getTime() - h * 60 * 60 * 1000).toISOString();
 
-  const offeredCandidates: OfferedCandidate[] = [
+  const candidate1: OfferedCandidate = {
+    id: 'can-1',
+    candidateId: 'IFS-CAN-2026-001',
+    responseToken: 'tok-can-2026-001',
+    salutation: 'Mr.',
+    firstName: 'Aarav',
+    lastName: 'Sharma',
+    fatherName: 'Rajesh Sharma',
+    email: 'aarav.sharma@example.com',
+    phone: '9876543210',
+    addressLine1: '42, Indiranagar 2nd Stage',
+    addressLine2: 'Near Metro Station',
+    city: 'Bengaluru',
+    state: 'Karnataka',
+    pinCode: '560038',
+    designation: 'Senior Frontend Engineer',
+    annualCtc: 1650000,
+    annualCtcWords: convertAmountToIndianWords(1650000),
+    dateOfJoining: '2027-01-11',
+    offerLetterDate: '2026-12-22',
+    offerNumber: 'IFS/HR/2026/OL-001',
+    status: 'Letter Generation',
+    generatedOffer: null,
+    createdAt: hoursAgo(48),
+    updatedAt: hoursAgo(12),
+  };
+
+  const candidate2Base: OfferedCandidate = {
+    id: 'can-2',
+    candidateId: 'IFS-CAN-2026-002',
+    responseToken: 'tok-can-2026-002',
+    salutation: 'Ms.',
+    firstName: 'Divya',
+    lastName: 'Krishnan',
+    fatherName: 'Suresh Krishnan',
+    email: 'divya.krishnan@example.com',
+    phone: '9845123456',
+    addressLine1: '18, Anna Nagar West',
+    addressLine2: 'Block C, 4th Avenue',
+    city: 'Chennai',
+    state: 'Tamil Nadu',
+    pinCode: '600040',
+    designation: 'QA Automation Lead',
+    annualCtc: 1320000,
+    annualCtcWords: convertAmountToIndianWords(1320000),
+    dateOfJoining: '2027-01-18',
+    offerLetterDate: '2026-12-21',
+    offerNumber: 'IFS/HR/2026/OL-002',
+    status: 'Awaiting Response',
+    generatedOffer: null,
+    offerSentAt: hoursAgo(26),
+    createdAt: hoursAgo(50),
+    updatedAt: hoursAgo(26),
+  };
+  candidate2Base.generatedOffer = buildGeneratedOffer(candidate2Base);
+
+  const candidate3: OfferedCandidate = {
+    id: 'can-3',
+    candidateId: 'IFS-CAN-2026-003',
+    responseToken: 'tok-can-2026-003',
+    salutation: 'Mr.',
+    firstName: 'Rohan',
+    lastName: 'Deshmukh',
+    fatherName: 'Vinay Deshmukh',
+    email: 'rohan.deshmukh@example.com',
+    phone: '9765432109',
+    addressLine1: '204, Baner Road',
+    addressLine2: 'Opposite Orchid Residency',
+    city: 'Pune',
+    state: 'Maharashtra',
+    pinCode: '411045',
+    designation: 'Product Designer',
+    annualCtc: 1180000,
+    annualCtcWords: convertAmountToIndianWords(1180000),
+    dateOfJoining: '2027-01-25',
+    offerLetterDate: '2026-12-23',
+    offerNumber: 'IFS/HR/2026/OL-003',
+    status: 'Awaiting Response',
+    generatedOffer: null,
+    offerSentAt: hoursAgo(5),
+    createdAt: hoursAgo(12),
+    updatedAt: hoursAgo(5),
+  };
+  candidate3.generatedOffer = {
+    offerNumber: candidate3.offerNumber,
+    generatedAt: hoursAgo(6),
+    renderedHtml: populateOfferTemplate(candidate3),
+    renderedText: populateOfferTemplate(candidate3),
+    fileName: buildOfferPdfFileName(candidate3),
+  };
+
+  const candidate4: OfferedCandidate = {
+    id: 'can-4',
+    candidateId: 'IFS-CAN-2026-004',
+    responseToken: 'tok-can-2026-004',
+    salutation: 'Ms.',
+    firstName: 'Sneha',
+    lastName: 'Patel',
+    fatherName: 'Mahesh Patel',
+    email: 'sneha.patel@example.com',
+    phone: '9898112233',
+    addressLine1: '77, Satellite Road',
+    addressLine2: 'Shyamal Cross',
+    city: 'Ahmedabad',
+    state: 'Gujarat',
+    pinCode: '380015',
+    designation: 'Backend Developer',
+    annualCtc: 1400000,
+    annualCtcWords: convertAmountToIndianWords(1400000),
+    dateOfJoining: '2027-01-12',
+    offerLetterDate: '2026-12-18',
+    offerNumber: 'IFS/HR/2026/OL-004',
+    status: 'Rejected',
+    generatedOffer: null,
+    offerSentAt: hoursAgo(96),
+    respondedAt: hoursAgo(40),
+    createdAt: hoursAgo(120),
+    updatedAt: hoursAgo(40),
+  };
+
+  // +5 Offered Candidates
+  const offeredExtra1: OfferedCandidate = {
+    id: 'can-6',
+    candidateId: 'IFS-CAN-2026-006',
+    responseToken: 'tok-can-2026-006',
+    salutation: 'Mr.',
+    firstName: 'Nikhil',
+    lastName: 'Joshi',
+    fatherName: 'Ramesh Joshi',
+    email: 'nikhil.joshi@example.com',
+    phone: '9811223344',
+    addressLine1: '29, Koramangala 4th Block',
+    addressLine2: '80 Feet Road',
+    city: 'Bengaluru',
+    state: 'Karnataka',
+    pinCode: '560034',
+    designation: 'Full Stack Developer',
+    annualCtc: 1550000,
+    annualCtcWords: convertAmountToIndianWords(1550000),
+    dateOfJoining: '2027-01-19',
+    offerLetterDate: '2026-12-23',
+    offerNumber: 'IFS/HR/2026/OL-006',
+    status: 'Letter Generation',
+    generatedOffer: null,
+    createdAt: hoursAgo(10),
+    updatedAt: hoursAgo(8),
+  };
+
+  const offeredExtra2: OfferedCandidate = {
+    id: 'can-7',
+    candidateId: 'IFS-CAN-2026-007',
+    responseToken: 'tok-can-2026-007',
+    salutation: 'Ms.',
+    firstName: 'Kavya',
+    lastName: 'Iyer',
+    fatherName: 'Subramanian Iyer',
+    email: 'kavya.iyer@example.com',
+    phone: '9822334455',
+    addressLine1: '11, Mylapore',
+    addressLine2: 'Luz Church Road',
+    city: 'Chennai',
+    state: 'Tamil Nadu',
+    pinCode: '600004',
+    designation: 'Business Analyst',
+    annualCtc: 1120000,
+    annualCtcWords: convertAmountToIndianWords(1120000),
+    dateOfJoining: '2027-01-22',
+    offerLetterDate: '2026-12-22',
+    offerNumber: 'IFS/HR/2026/OL-007',
+    status: 'Send',
+    generatedOffer: null,
+    createdAt: hoursAgo(20),
+    updatedAt: hoursAgo(4),
+  };
+  offeredExtra2.generatedOffer = {
+    offerNumber: offeredExtra2.offerNumber,
+    generatedAt: hoursAgo(4),
+    renderedHtml: populateOfferTemplate(offeredExtra2),
+    renderedText: populateOfferTemplate(offeredExtra2),
+    fileName: buildOfferPdfFileName(offeredExtra2),
+  };
+
+  const offeredExtra3: OfferedCandidate = {
+    id: 'can-8',
+    candidateId: 'IFS-CAN-2026-008',
+    responseToken: 'tok-can-2026-008',
+    salutation: 'Mr.',
+    firstName: 'Harsh',
+    lastName: 'Kulkarni',
+    fatherName: 'Anil Kulkarni',
+    email: 'harsh.kulkarni@example.com',
+    phone: '9833445566',
+    addressLine1: '54, Kothrud',
+    addressLine2: 'Paud Road',
+    city: 'Pune',
+    state: 'Maharashtra',
+    pinCode: '411038',
+    designation: 'React Native Developer',
+    annualCtc: 1280000,
+    annualCtcWords: convertAmountToIndianWords(1280000),
+    dateOfJoining: '2027-02-01',
+    offerLetterDate: '2026-12-21',
+    offerNumber: 'IFS/HR/2026/OL-008',
+    status: 'Awaiting Response',
+    generatedOffer: null,
+    offerSentAt: hoursAgo(9),
+    createdAt: hoursAgo(30),
+    updatedAt: hoursAgo(9),
+  };
+  offeredExtra3.generatedOffer = {
+    offerNumber: offeredExtra3.offerNumber,
+    generatedAt: hoursAgo(10),
+    renderedHtml: populateOfferTemplate(offeredExtra3),
+    renderedText: populateOfferTemplate(offeredExtra3),
+    fileName: buildOfferPdfFileName(offeredExtra3),
+  };
+
+  const offeredExtra4: OfferedCandidate = {
+    id: 'can-9',
+    candidateId: 'IFS-CAN-2026-009',
+    responseToken: 'tok-can-2026-009',
+    salutation: 'Ms.',
+    firstName: 'Ishita',
+    lastName: 'Banerjee',
+    fatherName: 'Sujit Banerjee',
+    email: 'ishita.banerjee@example.com',
+    phone: '9844556677',
+    addressLine1: '63, Salt Lake Sector V',
+    addressLine2: 'Near Karunamoyee',
+    city: 'Kolkata',
+    state: 'West Bengal',
+    pinCode: '700091',
+    designation: 'Data Engineer',
+    annualCtc: 1620000,
+    annualCtcWords: convertAmountToIndianWords(1620000),
+    dateOfJoining: '2027-02-05',
+    offerLetterDate: '2026-12-23',
+    offerNumber: 'IFS/HR/2026/OL-009',
+    status: 'Letter Generation',
+    generatedOffer: null,
+    createdAt: hoursAgo(6),
+    updatedAt: hoursAgo(6),
+  };
+
+  const offeredExtra5: OfferedCandidate = {
+    id: 'can-10',
+    candidateId: 'IFS-CAN-2026-010',
+    responseToken: 'tok-can-2026-010',
+    salutation: 'Mr.',
+    firstName: 'Pranav',
+    lastName: 'Bhat',
+    fatherName: 'Narayan Bhat',
+    email: 'pranav.bhat@example.com',
+    phone: '9855667788',
+    addressLine1: '17, Jayanagar 3rd Block',
+    addressLine2: '10th Main',
+    city: 'Bengaluru',
+    state: 'Karnataka',
+    pinCode: '560011',
+    designation: 'Cloud Architect',
+    annualCtc: 2250000,
+    annualCtcWords: convertAmountToIndianWords(2250000),
+    dateOfJoining: '2027-01-28',
+    offerLetterDate: '2026-12-19',
+    offerNumber: 'IFS/HR/2026/OL-010',
+    status: 'Rejected',
+    generatedOffer: null,
+    offerSentAt: hoursAgo(80),
+    respondedAt: hoursAgo(30),
+    createdAt: hoursAgo(96),
+    updatedAt: hoursAgo(30),
+  };
+
+  const joinCandidateBase: OfferedCandidate = {
+    id: 'can-5',
+    candidateId: 'IFS-CAN-2026-005',
+    responseToken: 'tok-can-2026-005',
+    salutation: 'Mr.',
+    firstName: 'Karthik',
+    lastName: 'Menon',
+    fatherName: 'Prakash Menon',
+    email: 'karthik.menon@example.com',
+    phone: '9444556677',
+    addressLine1: '12, MG Road',
+    addressLine2: 'Ravipuram',
+    city: 'Kochi',
+    state: 'Kerala',
+    pinCode: '682016',
+    designation: 'DevOps Engineer',
+    annualCtc: 1500000,
+    annualCtcWords: convertAmountToIndianWords(1500000),
+    dateOfJoining: '2027-01-04',
+    offerLetterDate: '2026-12-14',
+    offerNumber: 'IFS/HR/2026/OL-005',
+    status: 'Accepted',
+    generatedOffer: null,
+    offerSentAt: hoursAgo(168),
+    respondedAt: hoursAgo(72),
+    createdAt: hoursAgo(200),
+    updatedAt: hoursAgo(72),
+  };
+  const joinCandidateOffer = {
+    offerNumber: joinCandidateBase.offerNumber,
+    generatedAt: hoursAgo(170),
+    renderedHtml: populateOfferTemplate(joinCandidateBase),
+    renderedText: populateOfferTemplate(joinCandidateBase),
+    fileName: buildOfferPdfFileName(joinCandidateBase),
+  };
+
+  const makeJoiningCandidate = (
+    num: number,
+    salutation: OfferedCandidate['salutation'],
+    firstName: string,
+    lastName: string,
+    fatherName: string,
+    email: string,
+    phone: string,
+    addressLine1: string,
+    city: string,
+    state: string,
+    pinCode: string,
+    designation: string,
+    annualCtc: number,
+    doj: string,
+    joiningStatus: JoiningCandidate['joiningStatus'],
+  ): JoiningCandidate => {
+    const cid = `IFS-CAN-2026-${String(num).padStart(3, '0')}`;
+    const offerNo = `IFS/HR/2026/OL-${String(num).padStart(3, '0')}`;
+    const base: OfferedCandidate = {
+      id: `can-${num}`,
+      candidateId: cid,
+      responseToken: `tok-can-2026-${String(num).padStart(3, '0')}`,
+      salutation,
+      firstName,
+      lastName,
+      fatherName,
+      email,
+      phone,
+      addressLine1,
+      addressLine2: '',
+      city,
+      state,
+      pinCode,
+      designation,
+      annualCtc,
+      annualCtcWords: convertAmountToIndianWords(annualCtc),
+      dateOfJoining: doj,
+      offerLetterDate: '2026-12-12',
+      offerNumber: offerNo,
+      status: 'Accepted',
+      generatedOffer: null,
+      offerSentAt: hoursAgo(140),
+      respondedAt: hoursAgo(96),
+      createdAt: hoursAgo(160),
+      updatedAt: hoursAgo(24),
+    };
+    const offerDoc = {
+      offerNumber: offerNo,
+      generatedAt: hoursAgo(142),
+      renderedHtml: populateOfferTemplate(base),
+      renderedText: populateOfferTemplate(base),
+      fileName: buildOfferPdfFileName(base),
+    };
+    const docsSent =
+      joiningStatus === 'Awaiting Documents' ||
+      joiningStatus === 'Employment Letter' ||
+      joiningStatus === 'Joined' ||
+      joiningStatus === 'Awaiting Joining';
+    const docsReceived =
+      joiningStatus === 'Employment Letter' || joiningStatus === 'Joined' || joiningStatus === 'Awaiting Joining';
+    const elSent = joiningStatus === 'Employment Letter';
+
+    const jc: JoiningCandidate = {
+      ...base,
+      generatedOffer: offerDoc,
+      joiningStatus,
+      actualJoiningDate: doj,
+      acceptedAt: hoursAgo(96),
+      joiningConfirmedAt:
+        joiningStatus === 'Joined' || joiningStatus === 'Employment Letter'
+          ? hoursAgo(12)
+          : undefined,
+      documentsToken: `doc-${cid.toLowerCase()}`,
+      documentsEmailSentAt: docsSent ? hoursAgo(70) : undefined,
+      documentsReceivedAt: docsReceived ? hoursAgo(36) : undefined,
+      documentChecks: REQUIRED_ONBOARDING_FORMS.map((label, idx) => ({
+        id: `doc-${idx + 1}`,
+        label,
+        verified: docsReceived,
+        mandatory: true,
+        status: docsReceived ? 'Verified' : 'Pending',
+        submittedAt: docsReceived ? hoursAgo(40) : undefined,
+      })),
+      generatedEmploymentLetter: null,
+      employmentLetterSentAt: elSent ? hoursAgo(18) : undefined,
+      history: [
+        { id: `h-${num}-1`, action: 'Offer letter generated', description: offerDoc.fileName, timestamp: hoursAgo(142) },
+        { id: `h-${num}-2`, action: 'Offer letter sent', description: `Sent to ${email}`, timestamp: hoursAgo(140) },
+        { id: `h-${num}-3`, action: 'Offer accepted', description: 'Candidate accepted offer.', timestamp: hoursAgo(96) },
+        { id: `h-${num}-4`, action: 'Candidate moved to Candidate Join', description: 'Onboarding started.', timestamp: hoursAgo(96) },
+      ],
+    };
+
+    if (docsSent) {
+      jc.history!.push({
+        id: `h-${num}-5`,
+        action: 'Document request email sent',
+        description: `Sent to ${email} with NDA and forms.`,
+        timestamp: hoursAgo(70),
+      });
+    }
+    if (docsReceived) {
+      jc.history!.push({
+        id: `h-${num}-6`,
+        action: 'Documents received',
+        description: 'Required joining documents verified.',
+        timestamp: hoursAgo(36),
+      });
+    }
+    if (elSent) {
+      const elFileName = buildEmploymentPdfFileName(jc);
+      jc.generatedEmploymentLetter = {
+        letterNumber: offerNo.replace('/OL-', '/EL-'),
+        confirmedDoj: doj,
+        generatedAt: hoursAgo(20),
+        renderedText: populateEmploymentLetterTemplate(jc),
+        fileName: elFileName,
+      };
+      jc.history!.push(
+        { id: `h-${num}-7`, action: 'Employment letter generated', description: elFileName, timestamp: hoursAgo(20) },
+        { id: `h-${num}-8`, action: 'Employment letter sent', description: `Sent to ${email} (DOJ: ${doj})`, timestamp: hoursAgo(18) },
+      );
+    }
+
+    return jc;
+  };
+
+  const joinExtra1 = makeJoiningCandidate(11, 'Ms.', 'Tanvi', 'Rao', 'Suresh Rao', 'tanvi.rao@example.com', '9866778899', '91, Jubilee Hills', 'Hyderabad', 'Telangana', '500033', 'UI Engineer', 1240000, '2027-01-06', 'Awaiting Documents');
+  const joinExtra2 = makeJoiningCandidate(12, 'Mr.', 'Varun', 'Menon', 'Rajiv Menon', 'varun.menon@example.com', '9877889900', '14, Panampilly Nagar', 'Kochi', 'Kerala', '682036', 'Node.js Developer', 1350000, '2027-01-08', 'Employment Letter');
+  const joinExtra3 = makeJoiningCandidate(13, 'Ms.', 'Pooja', 'Hegde', 'Kiran Hegde', 'pooja.hegde@example.com', '9888990011', '22, Malleshwaram', 'Bengaluru', 'Karnataka', '560003', 'QA Engineer', 980000, '2027-01-11', 'Awaiting Joining');
+  const joinExtra4 = makeJoiningCandidate(14, 'Mr.', 'Aditya', 'Kapoor', 'Mohan Kapoor', 'aditya.kapoor@example.com', '9899001122', '48, Sector 62', 'Noida', 'Uttar Pradesh', '201309', 'Scrum Master', 1780000, '2027-01-15', 'Email for Documents');
+  const joinExtra5 = makeJoiningCandidate(15, 'Ms.', 'Shreya', 'Kulkarni', 'Deepak Kulkarni', 'shreya.kulkarni@example.com', '9711223344', '73, Viman Nagar', 'Pune', 'Maharashtra', '411014', 'Security Analyst', 1520000, '2027-01-20', 'Awaiting Joining');
+
+  // +3 Candidates with all steps completed and DOJ = today (ready to click Joined)
+  const todayIso = getTodayIso();
+  const joinToday1 = makeJoiningCandidate(16, 'Mr.', 'Rahul', 'Nair', 'Suresh Nair', 'rahul.nair@example.com', '9722334455', '21, Koramangala 6th Block', 'Bengaluru', 'Karnataka', '560095', 'Senior React Developer', 1680000, todayIso, 'Awaiting Joining');
+  const joinToday2 = makeJoiningCandidate(17, 'Ms.', 'Anjali', 'Desai', 'Prakash Desai', 'anjali.desai@example.com', '9733445566', '45, Navrangpura', 'Ahmedabad', 'Gujarat', '380009', 'Technical Lead', 2050000, todayIso, 'Awaiting Joining');
+  const joinToday3 = makeJoiningCandidate(18, 'Mr.', 'Manish', 'Tiwari', 'Rakesh Tiwari', 'manish.tiwari@example.com', '9744556677', '88, Madhapur Main Road', 'Hyderabad', 'Telangana', '500081', 'Automation QA Engineer', 1290000, todayIso, 'Awaiting Joining');
+
+  return {
+    offeredCandidates: [
+      candidate1,
+      candidate2Base,
+      candidate3,
+      candidate4,
+      offeredExtra1,
+      offeredExtra2,
+      offeredExtra3,
+      offeredExtra4,
+      offeredExtra5,
+    ],
+    joiningCandidates: [
+      joinToday1,
+      joinToday2,
+      joinToday3,
       {
-        id: 'offered-1',
-        candidateId: 'IFS-CAN-2026-001',
-        responseToken: 'tok-offered-2026-001',
+        ...joinCandidateBase,
+        generatedOffer: joinCandidateOffer,
+        joiningStatus: 'Email for Documents',
+        actualJoiningDate: '2027-01-04',
+        acceptedAt: hoursAgo(72),
+        documentChecks: REQUIRED_ONBOARDING_FORMS.map((label, idx) => ({
+          id: `doc-${idx + 1}`,
+          label,
+          verified: false,
+        })),
+        generatedEmploymentLetter: null,
+        history: [
+          {
+            id: 'hist-j1',
+            action: 'Offer accepted',
+            description: 'Candidate accepted offer via response link.',
+            timestamp: hoursAgo(72),
+          },
+          {
+            id: 'hist-j2',
+            action: 'Candidate moved to Candidate Join',
+            description: 'Record transferred from Offered Candidates to Candidate Join (Step 1: Email for Documents).',
+            timestamp: hoursAgo(72),
+          },
+        ],
+      },
+      joinExtra1,
+      joinExtra2,
+      joinExtra3,
+      joinExtra4,
+      joinExtra5,
+    ],
+    masterEmployees: [
+      {
+        id: 'emp-1',
+        employeeId: 'IFS-EMP-1001',
+        salutation: 'Ms.',
+        firstName: 'Ananya',
+        lastName: 'Rao',
+        fatherName: 'Venkatesh Rao',
+        dateOfBirth: getTomorrowDobIso(1994),
+        gender: 'Female',
+        email: 'ananya.rao@ifocussystec.com',
+        phone: '9880011223',
+        designation: 'Engineering Manager',
+        department: 'Engineering',
+        dateOfJoining: '2023-06-12',
+        employmentStatus: 'Active',
+        employmentType: 'Full-Time',
+        reportingManager: 'Vikram Kulkarni',
+        workLocation: 'Bengaluru',
+        addressLine1: '88, HSR Layout Sector 2',
+        addressLine2: '27th Main Road',
+        city: 'Bengaluru',
+        state: 'Karnataka',
+        pinCode: '560102',
+        bankName: 'HDFC Bank',
+        accountNumber: 'XXXX-XXXX-4821',
+        ifscCode: 'HDFC0001245',
+        panNumber: 'ABCPR1234K',
+        annualCtc: 2400000,
+        annualCtcWords: convertAmountToIndianWords(2400000),
+        monthlyGross: 185000,
+        basicSalary: 92500,
+        hra: 46250,
+        specialAllowance: 46250,
+        documents: [
+          { id: 'ed-1', name: 'Offer_Letter_IFS-EMP-1001.pdf', type: 'Offer Letter', uploadedAt: '2023-05-20' },
+          { id: 'ed-2', name: 'Appointment_Letter_Ananya_Rao.pdf', type: 'Appointment Letter', uploadedAt: '2023-06-12' },
+        ],
+        createdAt: '2023-06-12T04:00:00.000Z',
+        updatedAt: '2026-10-01T08:00:00.000Z',
+      },
+      {
+        id: 'emp-2',
+        employeeId: 'IFS-EMP-1002',
         salutation: 'Mr.',
-        firstName: 'Aarav',
-        lastName: 'Sharma',
-        fatherName: 'Rajesh Sharma',
-        email: 'aarav.sharma@example.com',
-        phone: '9876543210',
-        addressLine1: '42, Indiranagar 2nd Stage',
-        addressLine2: 'Near Metro Station',
+        firstName: 'Siddharth',
+        lastName: 'Verma',
+        fatherName: 'Harish Verma',
+        dateOfBirth: '1992-08-19',
+        gender: 'Male',
+        email: 'siddharth.verma@ifocussystec.com',
+        phone: '9900112244',
+        designation: 'Senior Software Engineer',
+        department: 'Engineering',
+        dateOfJoining: '2022-03-01',
+        employmentStatus: 'Active',
+        employmentType: 'Full-Time',
+        reportingManager: 'Ananya Rao',
+        workLocation: 'Bengaluru',
+        addressLine1: '14, Whitefield Main Road',
+        addressLine2: 'Palm Meadows Enclave',
         city: 'Bengaluru',
         state: 'Karnataka',
         pinCode: '560066',
@@ -1494,26 +2086,17 @@ export function createSeedState(): HRMSState {
         createdAt: hoursAgo(115),
         updatedAt: hoursAgo(30),
       },
-  ];
-
-  return {
-    offeredCandidates,
-    joiningCandidates,
-    masterEmployees: masterEmployeesSeed,
-    changeRequests: [],
-    emailLogs: [],
-    clients: clientsSeed,
-    purchaseOrders: purchaseOrdersSeed,
+    ],
     poReminderHistory: [],
     timesheets: createSeedTimesheets(hoursAgo),
     clientTemplates: createSeedClientTemplates(hoursAgo),
     clientTimesheetSubmissions: createSeedClientSubmissions(),
     counters: {
-      candidateSeq: 30,
-      offerSeq: 30,
-      employeeSeq: 230,
-      clientSeq: 25,
-      poSeq: 216,
+      candidateSeq: 19,
+      offerSeq: 19,
+      employeeSeq: 1010,
+      clientSeq: 18,
+      poSeq: 18,
     },
   };
 }
