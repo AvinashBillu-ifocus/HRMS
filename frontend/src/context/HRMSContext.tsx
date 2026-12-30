@@ -216,6 +216,22 @@ interface HRMSContextValue {
     decision: 'Approved' | 'Rejected',
     remarks: string,
   ) => { success: boolean; error?: string };
+  uploadTimesheetBatch: (input: {
+    clientId: string;
+    month: string;
+    format: 'Normal' | 'Client Format';
+    fileName: string;
+    originalFileBase64: string;
+    remarks?: string;
+    employeeEntries: {
+      employeeRecordId: string;
+      employeeId: string;
+      employeeName: string;
+      entries?: Record<string, TimesheetEntryCode | ''>;
+      rows?: Record<string, string | number>[];
+      gridRows?: (string | number)[][];
+    }[];
+  }) => { success: boolean; error?: string };
 }
 
 const HRMSContext = createContext<HRMSContextValue | undefined>(undefined);
@@ -3623,6 +3639,194 @@ function LoadedHRMSProvider({ initial, children }: { initial: HRMSState; childre
     [pushToast],
   );
 
+  const uploadTimesheetBatch = useCallback(
+    (input: {
+      clientId: string;
+      month: string;
+      format: 'Normal' | 'Client Format';
+      fileName: string;
+      originalFileBase64: string;
+      remarks?: string;
+      employeeEntries: {
+        employeeRecordId: string;
+        employeeId: string;
+        employeeName: string;
+        entries?: Record<string, TimesheetEntryCode | ''>;
+        rows?: Record<string, string | number>[];
+        gridRows?: (string | number)[][];
+      }[];
+    }): { success: boolean; error?: string } => {
+      const client = state.clients.find(
+        (c) => c.clientId === input.clientId || c.id === input.clientId,
+      );
+      if (!client) {
+        pushToast('error', 'Please select a valid client');
+        return { success: false, error: 'Client not found.' };
+      }
+      const existingUploads = state.timesheetUploads ?? [];
+      const duplicate = existingUploads.find(
+        (u) =>
+          u.clientId === client.clientId &&
+          u.month === input.month &&
+          u.format === input.format,
+      );
+      if (duplicate) {
+        pushToast(
+          'error',
+          `Duplicate upload blocked`,
+          `A ${input.format} timesheet for ${client.clientName} (${formatMonthLabel(input.month)}) was already uploaded (${duplicate.fileName}).`,
+        );
+        return {
+          success: false,
+          error: `A ${input.format} timesheet for ${client.clientName} (${formatMonthLabel(input.month)}) has already been uploaded.`,
+        };
+      }
+      if (input.employeeEntries.length === 0) {
+        pushToast('error', 'No valid employees found in uploaded file');
+        return { success: false, error: 'No valid employees matched Employee Master.' };
+      }
+
+      const nowIso = new Date().toISOString();
+      const uploader = 'Priya Nair (HR)';
+
+      const uploadRec = {
+        id: `tsup-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        clientId: client.clientId,
+        clientName: client.clientName,
+        month: input.month,
+        format: input.format,
+        fileName: input.fileName,
+        originalFileBase64: input.originalFileBase64,
+        remarks: input.remarks?.trim() || undefined,
+        uploadedBy: uploader,
+        uploadedAt: nowIso,
+        matchedEmployeeCount: input.employeeEntries.length,
+      };
+
+      setState((prev) => {
+        let nextTimesheets = [...prev.timesheets];
+        let nextClientSubs = [...prev.clientTimesheetSubmissions];
+
+        if (input.format === 'Normal') {
+          for (const item of input.employeeEntries) {
+            const emp = prev.masterEmployees.find((m) => m.id === item.employeeRecordId);
+            if (!emp) continue;
+            const entries = item.entries ?? createEmptyEntriesForMonth(input.month);
+            const existingIdx = nextTimesheets.findIndex(
+              (t) => t.employeeRecordId === emp.id && t.month === input.month,
+            );
+            const auditEntry = {
+              id: `aud-${Date.now()}-${emp.id}-${Math.random().toString(36).slice(2, 6)}`,
+              action: 'Submitted' as const,
+              modifiedBy: uploader,
+              modifiedAt: nowIso,
+              reason: `Uploaded via ${input.fileName}${input.remarks ? ` — ${input.remarks.trim()}` : ''}`,
+            };
+            if (existingIdx >= 0) {
+              const ex = nextTimesheets[existingIdx];
+              nextTimesheets[existingIdx] = {
+                ...ex,
+                entries,
+                status: 'Finance Review',
+                billingStatus: 'Pending',
+                submittedByEmployeeId: emp.employeeId,
+                submittedByEmployeeName: getFullName(emp),
+                submittedAt: nowIso,
+                updatedAt: nowIso,
+                auditHistory: [...ex.auditHistory, auditEntry],
+              };
+            } else {
+              nextTimesheets.unshift({
+                id: `ts-${Date.now()}-${emp.id}-${Math.random().toString(36).slice(2, 6)}`,
+                month: input.month,
+                employeeRecordId: emp.id,
+                employeeId: emp.employeeId,
+                employeeName: getFullName(emp),
+                designation: emp.designation,
+                department: emp.department,
+                reportingManager: client.defaultReportingManager || emp.reportingManager,
+                status: 'Finance Review',
+                billingStatus: 'Pending',
+                entries,
+                submittedByEmployeeId: emp.employeeId,
+                submittedByEmployeeName: getFullName(emp),
+                submittedAt: nowIso,
+                auditHistory: [auditEntry],
+                createdAt: nowIso,
+                updatedAt: nowIso,
+              });
+            }
+          }
+        } else {
+          const tpl =
+            prev.clientTemplates.find(
+              (t) => t.clientId === client.clientId && t.isActive,
+            ) ?? prev.clientTemplates.find((t) => t.clientId === client.clientId);
+          for (const item of input.employeeEntries) {
+            const emp = prev.masterEmployees.find((m) => m.id === item.employeeRecordId);
+            if (!emp) continue;
+            const existingIdx = nextClientSubs.findIndex(
+              (s) =>
+                s.employeeRecordId === emp.id &&
+                s.clientId === client.clientId &&
+                s.month === input.month,
+            );
+            if (existingIdx >= 0) {
+              const ex = nextClientSubs[existingIdx];
+              nextClientSubs[existingIdx] = {
+                ...ex,
+                rows: item.rows ?? ex.rows,
+                gridRows: item.gridRows ?? ex.gridRows,
+                status: 'Finance Review',
+                billingStatus: 'Pending',
+                submittedAt: nowIso,
+                updatedAt: nowIso,
+              };
+            } else {
+              nextClientSubs.unshift({
+                id: `cts-${Date.now()}-${emp.id}-${Math.random().toString(36).slice(2, 6)}`,
+                month: input.month,
+                clientId: client.clientId,
+                clientName: client.clientName,
+                templateId: tpl?.id ?? `tpl-upload-${client.clientId}`,
+                templateName: tpl?.templateName ?? input.fileName,
+                templateVersion: tpl?.version ?? 1,
+                employeeRecordId: emp.id,
+                employeeId: emp.employeeId,
+                employeeName: getFullName(emp),
+                reportingManager: client.defaultReportingManager || emp.reportingManager,
+                status: 'Finance Review',
+                billingStatus: 'Pending',
+                rows: item.rows ?? [],
+                gridRows: item.gridRows,
+                submittedByEmployeeId: emp.employeeId,
+                submittedByEmployeeName: getFullName(emp),
+                submittedAt: nowIso,
+                createdAt: nowIso,
+                updatedAt: nowIso,
+              });
+            }
+          }
+        }
+
+        return {
+          ...prev,
+          timesheets: nextTimesheets,
+          clientTimesheetSubmissions: nextClientSubs,
+          timesheetUploads: [uploadRec, ...(prev.timesheetUploads ?? [])],
+        };
+      });
+
+      pushToast(
+        'success',
+        `Uploaded ${input.format} timesheet for ${client.clientName}`,
+        `${input.employeeEntries.length} employee record(s) queued for Finance Review.`,
+      );
+      return { success: true };
+    },
+    [state.clients, state.timesheetUploads, pushToast],
+  );
+
   return (
     <HRMSContext.Provider
       value={{
@@ -3692,6 +3896,7 @@ function LoadedHRMSProvider({ initial, children }: { initial: HRMSState; childre
         submitClientTimesheet,
         reviewClientTimesheetFinance,
         reviewClientTimesheetManager,
+        uploadTimesheetBatch,
       }}
     >
       {children}

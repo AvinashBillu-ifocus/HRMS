@@ -2,7 +2,6 @@ import type { HRMSState, JoiningCandidate } from '../types/hrms';
 import { createSeedState } from './seedData';
 import { REQUIRED_ONBOARDING_FORMS } from '../templates/onboardingForms';
 
-const LEGACY_KEY = 'ifocus_hrms_state_v8';
 const legacyForms = [
   'Non-Disclosure Agreement (NDA) Form',
   'Employee Information & Onboarding Form',
@@ -11,9 +10,9 @@ const legacyForms = [
   'Bank Mandate & Tax Declaration Form',
 ];
 
-const STORAGE_KEY = 'ifocus_hrms_state_v13';
+const STORAGE_KEY = 'ifocus_hrms_state_v17';
 export const SEED_VERSION_KEY = 'ifocus_hrms_seed_version';
-export const CURRENT_SEED_VERSION = '13';
+export const CURRENT_SEED_VERSION = '17';
 
 // A seed version is a completion marker, never permission to replace saved records.
 let loadedSnapshot: string | undefined;
@@ -21,7 +20,7 @@ let loadedSnapshot: string | undefined;
 export function loadHRMSState(): HRMSState {
   loadedSnapshot = undefined;
   const current = localStorage.getItem(STORAGE_KEY);
-  const raw = current ?? localStorage.getItem(LEGACY_KEY);
+  const raw = current;
   // Let the provider report errors before mounting its autosave effects.
   const state = raw === null ? createSeedState() : normalizeState(raw);
   const snapshot = current ?? JSON.stringify(state);

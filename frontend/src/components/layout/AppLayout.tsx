@@ -40,7 +40,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
         </header>
         )}
 
-        <main className={isOfferEditor ? 'flex-1 overflow-hidden bg-neutral-100' : 'flex-1 overflow-y-auto bg-slate-50 p-4 sm:p-6'}>
+        <main className={isOfferEditor ? 'flex-1 overflow-hidden bg-neutral-100' : 'flex-1 overflow-y-auto bg-slate-50 p-3 sm:p-4'}>
           {children}
         </main>
       </div>
