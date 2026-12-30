@@ -631,10 +631,10 @@ export const ClientsPage: React.FC = () => {
       </div>
 
       {/* Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-2.5 shadow-sm">
-        <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[220px]">
-          <div className="relative flex-1 min-w-[200px]">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+      <div className="flex flex-wrap items-center gap-2.5 rounded-xl border border-slate-200 bg-white p-2.5 shadow-sm">
+        <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[240px]">
+          <div className="relative flex-1 min-w-[220px]">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={search}
@@ -647,7 +647,7 @@ export const ClientsPage: React.FC = () => {
                   ? 'Search by Employee ID, Name, or Client...'
                   : 'Search by Client ID or Client Name...'
               }
-              className="h-9 w-full rounded-lg border border-slate-200 bg-white pl-8 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
+              className="h-10 w-full rounded-lg border border-slate-200 bg-white pl-9 pr-3 text-[13px] text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none"
             />
           </div>
 
@@ -659,7 +659,7 @@ export const ClientsPage: React.FC = () => {
                 setPage(1);
               }}
               aria-label="Filter by status"
-              className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:border-blue-600 focus:outline-none"
+              className="h-10 rounded-lg border border-slate-200 bg-white px-3.5 text-[13px] font-medium text-slate-700 focus:border-blue-600 focus:outline-none"
             >
               <option value="All">All Statuses</option>
               {STATUS_FILTER_OPTIONS.map((status) => (
@@ -672,20 +672,20 @@ export const ClientsPage: React.FC = () => {
         </div>
 
         {activeView === 'clients' && (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2.5">
             {/* Filters Popover Button */}
             <div className="relative">
               <button
                 ref={filterBtnRef}
                 type="button"
                 onClick={handleToggleFilters}
-                className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors ${
+                className={`inline-flex h-10 items-center gap-2 rounded-lg border px-4 text-[13px] font-medium transition-colors ${
                   filterOpen || activeFilterCount > 0
                     ? 'border-blue-300 bg-blue-50 text-blue-700'
                     : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                 }`}
               >
-                <Filter className="w-3.5 h-3.5" />
+                <Filter className="w-4 h-4" />
                 Filters
                 {activeFilterCount > 0 && (
                   <span className="rounded-full bg-blue-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">
@@ -980,9 +980,9 @@ export const ClientsPage: React.FC = () => {
             <button
               type="button"
               onClick={handleExportCsv}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors"
+              className="inline-flex h-10 items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 text-[13px] font-medium text-slate-700 hover:bg-slate-50 transition-colors"
             >
-              <Download className="w-3.5 h-3.5 text-slate-500" />
+              <Download className="w-4 h-4 text-slate-500" />
               Export CSV
             </button>
           </div>

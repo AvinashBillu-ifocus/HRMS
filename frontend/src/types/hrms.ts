@@ -447,7 +447,9 @@ export interface MasterEmployee {
   updatedAt: string;
 }
 
-export type TimesheetEntryCode = '8hrs' | 'SL' | 'AL' | 'ONL';
+export type TimesheetEntryCode = '8hrs' | 'SL' | 'AL' | 'ONL' | 'P' | 'A' | 'H';
+
+export type BillingStatus = 'Pending' | 'Ready for Billing' | 'Billed';
 
 export type TimesheetStatus =
   | 'Draft'
@@ -491,6 +493,7 @@ export interface TimesheetRecord {
   department: string;
   reportingManager: string;
   status: TimesheetStatus;
+  billingStatus?: BillingStatus;
   entries: Record<string, TimesheetEntryCode | ''>;
   employeeEntries?: Record<string, TimesheetEntryCode | ''>;
   submittedByEmployeeId: string;
@@ -587,6 +590,7 @@ export interface ClientTimesheetSubmission {
   employeeName: string;
   reportingManager: string;
   status: TimesheetStatus;
+  billingStatus?: BillingStatus;
   rows: Record<string, string | number>[];
   gridRows?: (string | number)[][];
   submittedByEmployeeId: string;
@@ -600,6 +604,20 @@ export interface ClientTimesheetSubmission {
   managerReviewedAt?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface TimesheetUploadRecord {
+  id: string;
+  clientId: string;
+  clientName: string;
+  month: string;
+  format: 'Normal' | 'Client Format';
+  fileName: string;
+  originalFileBase64: string;
+  remarks?: string;
+  uploadedBy: string;
+  uploadedAt: string;
+  matchedEmployeeCount: number;
 }
 
 export interface ToastMessage {
@@ -620,6 +638,7 @@ export interface HRMSState {
   timesheets: TimesheetRecord[];
   clientTemplates: ClientTimesheetTemplate[];
   clientTimesheetSubmissions: ClientTimesheetSubmission[];
+  timesheetUploads?: TimesheetUploadRecord[];
   changeRequests: EmployeeChangeRequest[];
   emailLogs: SimulatedEmailLog[];
   counters: {

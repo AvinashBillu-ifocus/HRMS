@@ -35,9 +35,9 @@ export const ColumnSelector: React.FC<ColumnSelectorProps> = ({
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors"
+        className="inline-flex h-10 items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 text-[13px] font-medium text-slate-700 hover:bg-slate-50 transition-colors"
       >
-        <Columns3 className="w-3.5 h-3.5 text-slate-500" />
+        <Columns3 className="w-4 h-4 text-slate-500" />
         Columns
       </button>
 

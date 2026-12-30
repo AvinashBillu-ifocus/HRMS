@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { matchPath, NavLink, useLocation } from 'react-router-dom';
-import { Building2, CalendarClock, CalendarDays, ChevronDown, ChevronRight, ClipboardList, Clock3, FileText, Send, Users, type LucideIcon, User, UserCheck, X } from 'lucide-react';
+import { Building2, CalendarClock, CalendarDays, ChevronDown, ChevronRight, ClipboardList, Clock3, Send, Users, type LucideIcon, User, UserCheck, X } from 'lucide-react';
 
 interface SidebarProps {
   mobileOpen: boolean;
@@ -22,7 +22,6 @@ const OTHER_ITEMS = [
 const TIMESHEET_SUBMENU = [
   { to: '/timesheets', label: 'Timesheets', icon: CalendarClock },
   { to: '/timesheet-approvals', label: 'Timesheet Approvals', icon: UserCheck },
-  { to: '/client-timesheet', label: 'Client Timesheet', icon: FileText },
 ];
 
 const ATTENDANCE_ITEMS = [

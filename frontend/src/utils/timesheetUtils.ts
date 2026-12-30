@@ -160,10 +160,10 @@ export function summarizeTimesheetEntries(
     const val = entries[d];
     if (val) {
       filled++;
-      if (val === '8hrs') hours8++;
-      else if (val === 'SL') sl++;
+      if (val === '8hrs' || val === 'P') hours8++;
+      else if (val === 'SL' || val === 'A') sl++;
       else if (val === 'AL') al++;
-      else if (val === 'ONL') onl++;
+      else if (val === 'ONL' || val === 'H') onl++;
     }
   }
   return {

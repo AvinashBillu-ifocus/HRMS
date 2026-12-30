@@ -9,17 +9,18 @@ interface TimesheetCalendarGridProps {
   editable?: boolean;
   showDisabledDropdown?: boolean;
   highlightMissing?: boolean;
-  displayMode?: 'employee' | 'approval';
+  displayMode?: 'employee' | 'finance' | 'approval';
   onChangeEntry?: (dateKey: string, value: TimesheetEntryCode | '') => void;
 }
 
 const WEEKDAY_HEADERS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const APPROVAL_OPTIONS: ('P' | 'A' | 'H')[] = ['P', 'A', 'H'];
+const FINANCE_OPTIONS: TimesheetEntryCode[] = ['8hrs', 'SL', 'AL', 'ONL', 'P', 'A', 'H'];
 
 function toApprovalCode(code: TimesheetEntryCode | ''): 'P' | 'A' | 'H' | '' {
-  if (code === '8hrs') return 'P';
-  if (code === 'SL' || code === 'AL') return 'A';
-  if (code === 'ONL') return 'H';
+  if (code === '8hrs' || code === 'P') return 'P';
+  if (code === 'SL' || code === 'AL' || code === 'A') return 'A';
+  if (code === 'ONL' || code === 'H') return 'H';
   return '';
 }
 
@@ -33,12 +34,15 @@ function fromApprovalCode(code: string): TimesheetEntryCode | '' {
 function getEntryBadgeStyle(code: TimesheetEntryCode | ''): string {
   switch (code) {
     case '8hrs':
+    case 'P':
       return 'border-blue-200 bg-blue-50 text-blue-700';
     case 'SL':
+    case 'A':
       return 'border-amber-200 bg-amber-50 text-amber-700';
     case 'AL':
       return 'border-purple-200 bg-purple-50 text-purple-700';
     case 'ONL':
+    case 'H':
       return 'border-neutral-300 bg-neutral-100 text-neutral-700';
     default:
       return 'border-dashed border-neutral-300 bg-white text-neutral-400';
@@ -149,11 +153,17 @@ export const TimesheetCalendarGrid: React.FC<TimesheetCalendarGridProps> = ({
                             {code}
                           </option>
                         ))
-                      : TIMESHEET_ENTRY_OPTIONS.map((opt) => (
-                          <option key={opt.code} value={opt.code}>
-                            {opt.code}
-                          </option>
-                        ))}
+                      : displayMode === 'finance'
+                        ? FINANCE_OPTIONS.map((code) => (
+                            <option key={code} value={code}>
+                              {code}
+                            </option>
+                          ))
+                        : TIMESHEET_ENTRY_OPTIONS.map((opt) => (
+                            <option key={opt.code} value={opt.code}>
+                              {opt.code}
+                            </option>
+                          ))}
                   </select>
                 ) : (
                   <div className="mt-1.5">
