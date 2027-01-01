@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Leave Management · iFocus Employee Portal</title>
+  <script>
+    if (location.port === '5174' || location.protocol === 'file:') {
+      location.replace('http://localhost:5173/employee-portal/' + location.search + location.hash);
+    }
+  </script>
+  <link rel="stylesheet" href="/employee-ui/styles.css">
+  <script type="module" src="/employee-ui/portal.js"></script>
+</head>
+<body>
+  <svg aria-hidden="true" style="display:none">
+    <symbol id="calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4m8-4v4M8 14h2m4 0h2M8 17h2m4 0h2"/></symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+    <symbol id="case" viewBox="0 0 24 24"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M2 12q10 4 20 0m-10 1v3"/></symbol>
+    <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></symbol>
+    <symbol id="medical" viewBox="0 0 24 24"><path d="M9 3h6v6h6v6h-6v6H9v-6H3V9h6z"/></symbol>
+    <symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></symbol>
+  </svg>
+  <aside>
+    <div class="brand"><b>iF</b><div>iFocus <span>Systec</span><small>Employee Portal</small></div></div>
+    <nav aria-label="Main"><a href="#leave" aria-current="page"><svg><use href="#calendar"/></svg>Leave Management</a></nav>
+    <div class="profile"><b id="initials"></b><div><span id="employee-name"></span><small id="employee-code"></small></div></div>
+  </aside>
+  <main id="leave">
+    <header>
+      <h1>Leave Management</h1>
+      <button class="primary" id="apply" disabled><svg><use href="#plus"/></svg>Apply for Leave</button>
+    </header>
+    <section aria-labelledby="balance-heading">
+      <h2 id="balance-heading">My Leave Balances</h2>
+      <p id="data-error" role="alert"></p>
+      <div id="balances"></div>
+    </section>
+    <section class="panel calendar" aria-labelledby="calendar-heading">
+      <div class="toolbar">
+        <div class="calendar-title">
+          <h2 id="calendar-heading">Calendar</h2>
+          <small id="submission-window" aria-live="polite"></small>
+        </div>
+        <div class="month-controls">
+          <button id="today">Today</button>
+          <button id="previous-month" class="icon prev" aria-label="Previous month"><svg><use href="#arrow"/></svg></button>
+          <strong id="month" aria-live="polite"></strong>
+          <button id="next-month" class="icon" aria-label="Next month"><svg><use href="#arrow"/></svg></button>
+          <button id="submit-month" class="primary" aria-describedby="submission-window" disabled>Submit</button>
+        </div>
+      </div>
+      <table aria-labelledby="month">
+        <thead><tr><th>Mon</th><th>Tue</th><th>Wed</th><th>Thu</th><th>Fri</th><th>Sat</th><th>Sun</th></tr></thead>
+        <tbody id="calendar-days"></tbody>
+      </table>
+      <footer>
+        <span>Weekend entries are optional. 8hrs = Worked · SL = Sick Leave · AL = Annual Leave · ONL = On Leave</span>
+        <div class="legend"><span class="Pending">Pending</span><span class="Approved">Approved</span></div>
+      </footer>
+    </section>
+    <section class="panel" aria-labelledby="applications-heading">
+      <div class="toolbar">
+        <h2 id="applications-heading">History</h2>
+        <label class="search"><svg><use href="#search"/></svg><input id="query" type="search" placeholder="Search leave type or reason" aria-label="Search leave type or reason"></label>
+        <select id="status" aria-label="Filter by status">
+          <option value="">All statuses</option><option>Pending</option><option>Approved</option><option>Rejected</option>
+        </select>
+      </div>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>Leave Type</th><th>Leave Dates</th><th>Days</th><th>Reason</th><th>Applied On</th><th>Status</th><th>Details</th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+      <footer><span id="count" aria-live="polite"></span><div id="pages"></div></footer>
+    </section>
+    <p class="note">Leave applications, decisions and submitted timesheets are shared with Admin in this browser profile.</p>
+  </main>
+  <dialog id="application" aria-labelledby="apply-heading">
+    <form id="leave-form">
+      <header><h2 id="apply-heading">Apply for Leave</h2><button type="button" class="icon" aria-label="Close" data-close><svg><use href="#close"/></svg></button></header>
+      <div class="fields">
+        <label>Leave Type<select id="type" required><option value="">Select leave type</option></select></label>
+        <div class="dates">
+          <label>From Date<input type="date" required id="start"></label>
+          <label>To Date<input type="date" required id="end"></label>
+        </div>
+        <div id="summary" aria-live="polite"></div>
+        <label>Reason<textarea id="reason" required rows="3" maxlength="300" placeholder="Enter your reason for leave"></textarea></label>
+        <p id="error" role="alert"></p>
+        <p class="note">This request will appear in Admin’s pending approvals in this browser profile.</p>
+      </div>
+      <footer><button type="button" data-close>Cancel</button><button class="primary" type="submit">Submit Application</button></footer>
+    </form>
+  </dialog>
+  <dialog id="details" aria-labelledby="detail-heading">
+    <header><h2 id="detail-heading">Application Details</h2><button class="icon" aria-label="Close" data-close><svg><use href="#close"/></svg></button></header>
+    <dl id="detail-list"></dl>
+  </dialog>
+  <div role="status" id="toast"></div>
+</body>
+</html>
